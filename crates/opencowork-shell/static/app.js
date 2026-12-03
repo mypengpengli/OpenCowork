@@ -1,5 +1,6 @@
 import { initSetup } from '/setup.mjs'
 import { renderMarkdown } from '/markdown.mjs'
+import { initMemoryLibrary } from '/memory-library.mjs'
 import { initHistorySearch } from '/history-search.mjs'
 import { readChatStream, appendChatEvent } from '/chat-stream.mjs'
 import { initFeaturePanels } from '/features.mjs'
@@ -86,6 +87,9 @@ const state = {
     selectedKey: null,
     selectedDocument: null,
     draftContent: '',
+    revision: '',
+    searchMatches: null,
+    rememberSource: null,
   },
   paneState: loadPaneState(),
   forceMessageScroll: false,
@@ -226,6 +230,11 @@ const els = {
   memoryCreateScope: document.querySelector('#memory-create-scope'),
   memoryCreatePath: document.querySelector('#memory-create-path'),
   memoryCreateButton: document.querySelector('#memory-create-button'),
+  memoryRememberForm: document.querySelector('#memory-remember-form'),
+  memoryRememberDestination: document.querySelector('#memory-remember-destination'),
+  memoryRememberContent: document.querySelector('#memory-remember-content'),
+  memoryRememberStatus: document.querySelector('#memory-remember-status'),
+  memorySourceButton: document.querySelector('#memory-source-button'),
   memoryList: document.querySelector('#memory-list'),
   memoryEditorTitle: document.querySelector('#memory-editor-title'),
   memoryEditorCopy: document.querySelector('#memory-editor-copy'),
@@ -821,6 +830,16 @@ const MESSAGES = {
     'memory.searchPlaceholder': '搜索记忆文档',
     'memory.scopeFilter': '范围',
     'memory.scope.all': '全部',
+    'memory.scope.personal': '个人',
+    'memory.remember': '记住',
+    'memory.openSource': '打开来源会话',
+    'memory.rememberContent': '记忆内容',
+    'memory.rememberDestination': '读取方式',
+    'memory.rememberNote': '项目 · 按需召回',
+    'memory.rememberFixed': '项目 · 每轮加载',
+    'memory.rememberPersonal': '个人 · 每轮加载',
+    'memory.personalTitle': '个人主记忆',
+    'memory.personalUsage': '用户确认的个人偏好，每个工作区都会加载。',
     'memory.scope.project': '项目',
     'memory.scope.team': '团队',
     'memory.scope.session': '会话',
@@ -1532,6 +1551,16 @@ const MESSAGES = {
     'memory.searchPlaceholder': 'Search memory documents',
     'memory.scopeFilter': 'Scope',
     'memory.scope.all': 'All',
+    'memory.scope.personal': 'Personal',
+    'memory.remember': 'Remember',
+    'memory.openSource': 'Open source conversation',
+    'memory.rememberContent': 'Memory text',
+    'memory.rememberDestination': 'When to load',
+    'memory.rememberNote': 'Project · Recalled when relevant',
+    'memory.rememberFixed': 'Project · Loaded each turn',
+    'memory.rememberPersonal': 'Personal · Loaded each turn',
+    'memory.personalTitle': 'Personal Memory',
+    'memory.personalUsage': 'User-confirmed preferences loaded across workspaces.',
     'memory.scope.project': 'Project',
     'memory.scope.team': 'Team',
     'memory.scope.session': 'Session',
@@ -2980,6 +3009,13 @@ function looksLikeCodeContent(content, label = '', type = '') {
 
 function renderBlockViewerContent() {
   const content = String(state.blockViewer.content || '')
+  if (state.blockViewer.markdown) {
+    els.blockViewerContent.classList.remove('is-code')
+    els.blockViewerContent.replaceChildren(renderMarkdown(content, {
+      onFile: openFileReference, onError: error => setComposerStatus(error.message, true), locale: state.locale,
+    }))
+    return
+  }
   const isCodeish = Boolean(state.blockViewer.line) || looksLikeCodeContent(content, state.blockViewer.title, state.blockViewer.kind)
   els.blockViewerContent.innerHTML = ''
   els.blockViewerContent.classList.toggle('is-code', isCodeish)
@@ -3017,12 +3053,13 @@ function renderBlockViewerContent() {
   els.blockViewerContent.appendChild(shell)
 }
 
-function openBlockViewer({ title, content, line = null }) {
+function openBlockViewer({ title, content, line = null, markdown = false, actions = [] }) {
   const normalized = String(content || '')
   state.blockViewer = {
     title: title || 'block',
     content: normalized,
     kind: title || 'block', line,
+    markdown,
     meta: t('message.viewerMeta', {
       type: title || 'block',
       chars: normalized.length,
@@ -3030,6 +3067,13 @@ function openBlockViewer({ title, content, line = null }) {
     }),
   }
   els.blockViewerTitle.textContent = state.blockViewer.title
+  for (const [index, id] of ['#block-viewer-action-button', '#block-viewer-secondary-button'].entries()) {
+    const button = document.querySelector(id)
+    const action = actions[index]
+    button.hidden = !action
+    button.textContent = action?.label || ''
+    button.onclick = action ? () => Promise.resolve(action.run()).catch(error => setComposerStatus(error.message, true)) : null
+  }
   els.blockViewerMeta.textContent = state.blockViewer.meta
   renderBlockViewerContent()
   els.blockViewerOverlay.classList.remove('is-hidden')
@@ -3151,6 +3195,7 @@ function setSettingsTab(tab) {
   els.settingsEnvironmentPanel.classList.toggle('is-hidden', tab !== 'environment')
   if (tab === 'memory') {
     void loadMemoryData()
+    memoryLibrary.refresh()
   }
 }
 
@@ -3555,6 +3600,9 @@ function filteredMemoryDocuments() {
     const matchesScope = state.memory.filter === 'all' || document.scope === state.memory.filter
     if (!matchesScope) return false
     if (!query) return true
+    if (state.memory.searchMatches?.query === query) {
+      return state.memory.searchMatches.keys.has(memoryDocumentKey(document))
+    }
     const haystack = [document.title, document.description, document.relativePath, document.path]
       .filter(Boolean)
       .join(' ')
@@ -3570,6 +3618,7 @@ function memoryDocumentFileLabel(document) {
 }
 
 function memoryDocumentGroupKey(document) {
+  if (document.scope === 'personal') return 'personal'
   if (document.scope === 'session') return 'session'
   if (document.scope === 'project' && document.kind === 'entrypoint') return 'project-entry'
   if (document.scope === 'project') return 'project-notes'
@@ -3579,6 +3628,8 @@ function memoryDocumentGroupKey(document) {
 
 function memoryDocumentGroupConfig(groupKey) {
   switch (groupKey) {
+    case 'personal':
+      return { title: t('memory.personalTitle'), copy: t('memory.personalUsage') }
     case 'project-entry':
       return {
         title: t('memory.group.projectEntryTitle'),
@@ -3608,6 +3659,7 @@ function memoryDocumentGroupConfig(groupKey) {
 }
 
 function memoryDocumentTypeLabel(document) {
+  if (document.scope === 'personal') return t('memory.personalTitle')
   if (document.scope === 'session') return t('memory.docType.session')
   if (document.scope === 'project' && document.kind === 'entrypoint') return t('memory.docType.projectEntry')
   if (document.scope === 'project') return t('memory.docType.projectNote')
@@ -3616,6 +3668,7 @@ function memoryDocumentTypeLabel(document) {
 }
 
 function memoryDocumentUsageLabel(document) {
+  if (document.scope === 'personal') return t('memory.personalUsage')
   if (document.scope === 'session') return t('memory.doc.sessionUsage')
   if (document.scope === 'project' && document.kind === 'entrypoint') return t('memory.doc.projectEntryUsage')
   if (document.scope === 'project') return t('memory.doc.projectNoteUsage')
@@ -3624,10 +3677,11 @@ function memoryDocumentUsageLabel(document) {
 }
 
 function memoryDocumentDisplayTitle(document) {
+  if (document.scope === 'personal') return t('memory.personalTitle')
   if (document.scope === 'session') return t('memory.doc.sessionTitle')
   if (document.scope === 'project' && document.kind === 'entrypoint') return t('memory.doc.projectEntryTitle')
   if (document.scope === 'team' && document.kind === 'entrypoint') return t('memory.doc.teamEntryTitle')
-  return memoryDocumentFileLabel(document)
+  return document.title || memoryDocumentFileLabel(document)
 }
 
 function renderMemoryPanel() {
@@ -3844,7 +3898,7 @@ function renderMemoryList() {
     return
   }
 
-  const groupOrder = ['project-entry', 'project-notes', 'team-entry', 'team-notes', 'session']
+  const groupOrder = ['project-entry', 'project-notes', 'personal', 'team-entry', 'team-notes', 'session']
   const grouped = new Map(groupOrder.map((key) => [key, []]))
   visible.forEach((document) => {
     const groupKey = memoryDocumentGroupKey(document)
@@ -3878,11 +3932,11 @@ function renderMemoryList() {
     documents
       .slice()
       .sort((left, right) => String(left.relativePath || '').localeCompare(String(right.relativePath || '')))
-      .forEach((document) => {
+      .forEach((entry) => {
         const card = document.createElement('article')
-        card.className = `settings-list-card${state.memory.selectedKey === memoryDocumentKey(document) ? ' is-selected' : ''}`
+        card.className = `settings-list-card${state.memory.selectedKey === memoryDocumentKey(entry) ? ' is-selected' : ''}`
         card.addEventListener('click', async () => {
-          await selectMemoryDocument(document)
+          await selectMemoryDocument(entry)
         })
 
         const header = document.createElement('div')
@@ -3892,10 +3946,10 @@ function renderMemoryList() {
         copyBlock.className = 'settings-list-copy'
 
         const heading = document.createElement('h4')
-        heading.textContent = memoryDocumentDisplayTitle(document)
+        heading.textContent = memoryDocumentDisplayTitle(entry)
 
         const subtitle = document.createElement('p')
-        subtitle.textContent = memoryDocumentUsageLabel(document)
+        subtitle.textContent = memoryDocumentUsageLabel(entry)
 
         copyBlock.appendChild(heading)
         copyBlock.appendChild(subtitle)
@@ -3907,17 +3961,17 @@ function renderMemoryList() {
 
         const path = document.createElement('span')
         path.className = 'memory-doc-path'
-        path.textContent = document.relativePath
-        path.title = document.relativePath
+        path.textContent = entry.relativePath
+        path.title = entry.relativePath
 
         const chips = document.createElement('div')
         chips.className = 'settings-chip-row'
         ;[
-          memoryDocumentTypeLabel(document),
-          t(document.exists ? 'memory.exists' : 'memory.missing'),
+          memoryDocumentTypeLabel(entry),
+          t(entry.exists ? 'memory.exists' : 'memory.missing'),
         ].forEach((value, index) => {
           const chip = document.createElement('span')
-          chip.className = `status-tag${index === 1 && document.exists ? ' status-tag--accent' : ''}`
+          chip.className = `status-tag${index === 1 && entry.exists ? ' status-tag--accent' : ''}`
           chip.textContent = value
           chips.appendChild(chip)
         })
@@ -3934,6 +3988,16 @@ function renderMemoryList() {
 
 function renderMemoryEditor() {
   const document = state.memory.selectedDocument
+  els.memorySourceButton.hidden = !document?.sourceSession
+  const material = globalThis.document.querySelector('#memory-material-button')
+  const preview = globalThis.document.querySelector('#memory-preview-button')
+  const versions = globalThis.document.querySelector('#memory-versions-button')
+  material.hidden = !document?.sourceMaterial
+  preview.hidden = !document?.relativePath?.startsWith('wiki/')
+  versions.hidden = !document || document.scope === 'session'
+  material.textContent = state.locale === 'zh' ? '查看资料出处' : 'View material citation'
+  preview.textContent = state.locale === 'zh' ? '预览 Wiki' : 'Preview Wiki'
+  versions.textContent = state.locale === 'zh' ? '历史版本' : 'Version history'
   if (!document) {
     els.memoryEditorTitle.textContent = t('memory.editorTitle')
     els.memoryEditorCopy.textContent = t('memory.editorCopy')
@@ -4705,6 +4769,25 @@ function renderMessages() {
       actions.appendChild(resumeButton)
     }
     actions.appendChild(copyButton)
+    const sourceText = message.blocks?.find(block => block.type === 'text')?.text?.trim()
+    if (!isPending && sourceText && (roleValue === 'user' || roleValue === 'assistant')) {
+      const rememberButton = document.createElement('button')
+      rememberButton.type = 'button'
+      rememberButton.className = 'message-action-button'
+      rememberButton.textContent = t('memory.remember')
+      rememberButton.addEventListener('click', () => {
+        const sourceMessageIndex = state.currentSession?.messages?.indexOf(message) ?? -1
+        if (!state.currentSessionId || sourceMessageIndex < 0) return
+        state.memory.rememberSource = { sessionId: state.currentSessionId, sourceMessageIndex, sourceText }
+        els.memoryRememberDestination.value = 'projectNote'
+        els.memoryRememberContent.value = sourceText
+        els.memoryRememberStatus.hidden = true
+        setView('settings')
+        setSettingsTab('memory')
+        els.memoryRememberContent.focus()
+      })
+      actions.appendChild(rememberButton)
+    }
     header.appendChild(heading)
     header.appendChild(actions)
     article.appendChild(header)
@@ -5908,6 +5991,9 @@ async function loadMemoryData({ preserveSelection = true } = {}) {
     state.memory.loading = false
     if (state.settingsTab === 'memory') {
       renderMemoryPanel()
+      memoryLibrary.refreshWiki()
+      const query = state.memory.search.trim().toLowerCase()
+      if (query) void searchMemoryDocuments(query)
     }
   }
 }
@@ -5924,6 +6010,7 @@ async function selectMemoryDocument(document, { preserveDraft = false, skipRende
   })
   state.memory.selectedKey = memoryDocumentKey(response.document)
   state.memory.selectedDocument = response.document
+  state.memory.revision = response.revision || ''
   state.memory.draftContent = preserveDraft ? state.memory.draftContent : response.content || ''
   if (!skipRender) {
     renderMemoryPanel()
@@ -6259,6 +6346,59 @@ async function refreshMemory() {
   setComposerStatus(t('common.refresh'))
 }
 
+async function rememberFromSettings(event) {
+  event.preventDefault()
+  const content = els.memoryRememberContent.value.trim()
+  if (!content) return
+  const destination = els.memoryRememberDestination.value
+  const form = els.memoryRememberForm
+  const button = form.querySelector('button[type="submit"]')
+  const status = els.memoryRememberStatus
+  button.disabled = true
+  status.hidden = false
+  status.textContent = t('memory.loading')
+  try {
+    const source = destination === 'projectNote' ? state.memory.rememberSource : null
+    const { document: saved } = await request('/api/memory/remember', {
+      method: 'POST',
+      body: JSON.stringify({ destination, content, ...source }),
+    })
+    if (els.memoryRememberContent.value.trim() === content) {
+      els.memoryRememberContent.value = ''
+      state.memory.rememberSource = null
+    }
+    state.memory.selectedKey = memoryDocumentKey(saved)
+    state.memory.search = ''
+    state.memory.filter = 'all'
+    const usage = {
+      projectNote: 'memory.rememberNote',
+      projectFixed: 'memory.rememberFixed',
+      personal: 'memory.rememberPersonal',
+    }[destination]
+    status.textContent = `${t('memory.saved')} ${t(usage)} · ${saved.path}`
+    await loadMemoryData()
+  } catch (error) {
+    status.textContent = error.message
+  } finally {
+    button.disabled = false
+  }
+}
+
+let memorySearchTimer
+async function searchMemoryDocuments(query) {
+  const sessionId = state.currentSessionId
+  const params = new URLSearchParams({ q: query })
+  if (sessionId) params.set('sessionId', sessionId)
+  try {
+    const results = await request(`/api/memory?${params}`)
+    if (state.memory.search.trim().toLowerCase() !== query || state.currentSessionId !== sessionId) return
+    state.memory.searchMatches = { query, keys: new Set(results.documents.map(memoryDocumentKey)) }
+    renderMemoryList()
+  } catch (error) {
+    if (state.memory.search.trim().toLowerCase() === query) setComposerStatus(error.message, true)
+  }
+}
+
 async function createMemoryDocument() {
   const relativePathRaw = String(els.memoryCreatePath.value || '').trim()
   if (!relativePathRaw) {
@@ -6274,6 +6414,7 @@ async function createMemoryDocument() {
         scope: els.memoryCreateScope.value,
         relativePath,
         sessionId: null,
+        expectedRevision: '',
         content: `# ${relativePath.split('/').pop().replace(/\.[^.]+$/, '')}\n\n`,
       }),
     })
@@ -6304,11 +6445,13 @@ async function saveMemoryDocument() {
         scope: document.scope,
         relativePath: document.relativePath,
         sessionId: state.currentSessionId || null,
+        expectedRevision: state.memory.revision,
         content: els.memoryContent.value,
       }),
     })
     state.memory.selectedKey = memoryDocumentKey(response.document)
     state.memory.selectedDocument = response.document
+    state.memory.revision = response.revision || ''
     state.memory.draftContent = response.content || ''
     await loadBootstrap({ allowAutoSelect: false })
     if (state.settingsTab === 'memory') {
@@ -6474,6 +6617,7 @@ async function executeSlashInput(rawInput) {
   }
 
   switch (command) {
+    case 'remember':
     case 'help':
     case 'status':
     case 'compact':
@@ -6487,6 +6631,16 @@ async function executeSlashInput(rawInput) {
           body: JSON.stringify({ input, sessionId: originSession }),
         })
         if (state.currentSessionId !== originSession) return true
+        if (response.memory) {
+          finishSlash('memory.saved')
+          state.memory.selectedKey = memoryDocumentKey(response.memory)
+          state.memory.search = ''
+          state.memory.filter = 'all'
+          setView('settings')
+          setSettingsTab('memory')
+          openBlockViewer({ title: response.title, content: response.output })
+          return true
+        }
         finishSlash('slash.executed', { command: input })
         await loadBootstrap({ allowAutoSelect: false })
         if (command === 'compact' && originSession && state.currentSessionId === originSession) await loadSession(originSession)
@@ -7230,6 +7384,10 @@ els.mcpSearch.addEventListener('input', (event) => {
 })
 els.memorySearch.addEventListener('input', (event) => {
   state.memory.search = event.target.value || ''
+  state.memory.searchMatches = null
+  clearTimeout(memorySearchTimer)
+  const query = state.memory.search.trim().toLowerCase()
+  if (query) memorySearchTimer = setTimeout(() => searchMemoryDocuments(query), 180)
   renderMemoryList()
 })
 els.memoryScopeFilter.addEventListener('change', (event) => {
@@ -7304,6 +7462,36 @@ els.resetChannelButton.addEventListener('click', resetChannelEditor)
 els.createAcpThreadButton.addEventListener('click', createAcpThread)
 els.memoryRefreshButton.addEventListener('click', refreshMemory)
 els.memoryCreateButton.addEventListener('click', createMemoryDocument)
+els.memoryRememberForm.addEventListener('submit', rememberFromSettings)
+els.memoryRememberContent.addEventListener('input', () => {
+  if (!els.memoryRememberContent.value.trim()) state.memory.rememberSource = null
+})
+els.memorySourceButton.addEventListener('click', async () => {
+  const source = state.memory.selectedDocument?.sourceSession
+  if (!source) return
+  setView('chat')
+  try {
+    await loadSession(source)
+  } catch (error) {
+    setComposerStatus(error.message, true)
+  }
+})
+document.querySelector('#memory-material-button').onclick = async () => {
+  try {
+    const citation = state.memory.selectedDocument?.sourceMaterial
+    if (citation) await openCitation(citation)
+  } catch (error) { setComposerStatus(error.message, true) }
+}
+document.querySelector('#memory-preview-button').onclick = () => {
+  const selected = state.memory.selectedDocument
+  if (selected) openBlockViewer({ title: selected.title, content: state.memory.draftContent, markdown: true })
+}
+document.querySelector('#memory-versions-button').onclick = async () => {
+  try {
+    const selected = state.memory.selectedDocument
+    if (selected) await openMemoryVersions(selected)
+  } catch (error) { setComposerStatus(error.message, true) }
+}
 els.memoryCopyPathButton.addEventListener('click', copyMemoryPath)
 els.memorySaveButton.addEventListener('click', saveMemoryDocument)
 els.memoryReloadButton.addEventListener('click', reloadMemoryDocument)
@@ -7414,8 +7602,113 @@ featurePanels = initFeaturePanels({state, request, composer: els.composerInput, 
 schedulesPage = initSchedules({state, request, openSession: async id => { await loadSession(id); setView('chat') }})
 initUpdates({state})
 
+const memoryLibrary = initMemoryLibrary({
+  root: document.querySelector('#memory-library'),
+  request, state,
+  documents: currentMemoryDocuments,
+  refreshMemory: loadMemoryData,
+  openDocument: openMemoryPreview,
+  openSession: async id => { setView('chat'); await loadSession(id) },
+  openExcerpt: openMaterialExcerpt,
+  openOriginal: openMaterialOriginal,
+  askMaterial(item) {
+    setView('chat')
+    const current = els.composerInput.value.trim()
+    els.composerInput.value = `@material/${item.id} ${current}`
+    persistComposerDraft()
+    syncComposerHeight()
+    updateComposerState()
+    els.composerInput.focus()
+  },
+})
+
+async function openMemoryPreview(relativePath) {
+  const result = await request('/api/memory/read', {
+    method: 'POST', body: JSON.stringify({ scope: 'project', relativePath }),
+  })
+  const doc = result.document
+  const actions = []
+  if (doc.sourceMaterial) actions.push({ label: state.locale === 'zh' ? '查看资料出处' : 'View material citation',
+    run: () => openCitation(doc.sourceMaterial) })
+  else if (doc.sourceSession) actions.push({ label: t('memory.openSource'), run: async () => {
+    closeBlockViewer(); setView('chat'); await loadSession(doc.sourceSession)
+  } })
+  actions.push({ label: state.locale === 'zh' ? '历史版本' : 'Version history', run: () => openMemoryVersions(doc) })
+  openBlockViewer({ title: doc.title, content: result.content, markdown: true, actions })
+}
+
+async function openMemoryVersions(doc) {
+  const payload = { scope: doc.scope, relativePath: doc.relativePath }
+  const get = (revision = null) => request('/api/memory/versions', {
+    method: 'POST', body: JSON.stringify({ ...payload, revision }),
+  })
+  const { versions } = await get()
+  if (!versions.length) {
+    openBlockViewer({ title: doc.title, content: state.locale === 'zh' ? '没有更早的版本。' : 'No earlier revisions.' })
+    return
+  }
+  const show = async index => {
+    const version = versions[index]
+    const details = await get(version.revision)
+    const actions = []
+    if (index > 0) actions.push({ label: state.locale === 'zh' ? '较新' : 'Newer', run: () => show(index - 1) })
+    if (index < versions.length - 1) actions.push({ label: state.locale === 'zh' ? '较旧' : 'Older', run: () => show(index + 1) })
+    openBlockViewer({
+      title: `${doc.title} · ${toLocaleTimestamp(version.updatedAtUnixMs)} · ${index + 1}/${versions.length}`,
+      content: details.content,
+      actions,
+    })
+  }
+  await show(0)
+}
+
+async function openMaterialOriginal(id, name, page = null) {
+  const response = await fetch(`/api/materials/${id}/original`, { headers: workspaceHeaders })
+  if (!response.ok) throw new Error(state.locale === 'zh' ? '原件已移除或无法打开。' : 'Original unavailable.')
+  const pdf = /\.pdf$/i.test(name)
+  // Use a same-origin viewer address for PDFs; the original bytes are already scoped by the request above.
+  const address = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = pdf && page ? `${address}#page=${page}` : address
+  if (pdf) { link.target = '_blank'; link.rel = 'noopener' }
+  else link.download = name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(address), 60000)
+}
+
+function openMaterialExcerpt(hit) {
+  const page = hit.location.match(/^第 (\d+) 页$/)?.[1]
+  openBlockViewer({
+    title: `${hit.name} · ${hit.location}`,
+    content: hit.text,
+    actions: [
+      { label: state.locale === 'zh' ? '打开原件' : 'Open original', run: () => openMaterialOriginal(hit.id, hit.name, page) },
+      { label: t('memory.remember'), run: () => {
+        closeBlockViewer()
+        state.memory.rememberSource = { sourceMaterial: hit.citation }
+        els.memoryRememberDestination.value = 'projectNote'
+        els.memoryRememberContent.value = hit.text
+        els.memoryRememberStatus.hidden = true
+        setView('settings')
+        setSettingsTab('memory')
+        els.memoryRememberContent.focus()
+      } },
+    ],
+  })
+}
+
+async function openCitation(citation) {
+  const parts = /^@material\/([a-f0-9]{32})#L(\d+)$/.exec(citation)
+  if (!parts) throw new Error('Invalid material citation')
+  openMaterialExcerpt(await request(`/api/materials/${parts[1]}/excerpt/${parts[2]}`))
+}
+
 async function openFileReference(path, line = 1) {
   let relative = String(path).replaceAll('\\', '/')
+  if (relative.startsWith('@material/')) return openCitation(`${relative}#L${line}`)
+  if (relative.startsWith('@memory/')) return openMemoryPreview(relative.slice('@memory/'.length))
   const root = String(state.bootstrap?.cwd || '').replaceAll('\\', '/').replace(/\/$/, '')
   if (relative.toLowerCase().startsWith(`${root.toLowerCase()}/`)) relative = relative.slice(root.length + 1)
   relative = relative.replace(/^\.\//, '')

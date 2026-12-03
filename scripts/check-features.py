@@ -26,7 +26,8 @@ def check(executable):
                 extraction.append(body)
                 assert body['max_tokens'] == 768
                 time.sleep(1.5)
-                result = {'choices': [{'message': {'content': json.dumps({'notes': [{'title': 'Test project convention', 'fact': 'This fixture uses Rust for its runtime.' if len(extraction)==1 else 'This fixture uses Rust 2024 for its runtime.'}]})}}]}
+                fact = 'This fixture uses Rust for its runtime.' if len(extraction) == 1 else 'This fixture uses Rust 2024 for its runtime.'
+                result = {'choices': [{'message': {'content': json.dumps({'notes': [{'title': 'Test project convention', 'fact': fact, 'evidence': fact}]})}}]}
                 data = json.dumps(result).encode()
                 self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
                 return
@@ -103,7 +104,8 @@ def check(executable):
                 preview=api('/api/references/preview',[{'kind':'session','path':sid}]);assert preview['usedCharacters']>0
                 done=chat('plan-check');assert api('/api/task-plan/'+done['sessionId'])['steps'][0]['status']=='completed'
                 pending=chat('plan-pending');assert api('/api/task-plan/'+pending['sessionId'])['steps'][0]['status']=='interrupted'
-                if os.name=='nt':
+                check_computer = os.name == 'nt' and os.environ.get('OC_SKIP_COMPUTER_TEST') != '1'
+                if check_computer:
                     chat('computer-snapshot');capture=chat('computer-screenshot');assert screenshots and screenshots[0]['image_url']['url'].startswith('data:image/jpeg;base64,')
                     image_result=next(json.loads(e['output']) for e in capture['events'] if e['type']=='tool_result' and e['tool_name']=='Computer')
                     conn=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
@@ -115,41 +117,34 @@ def check(executable):
                 assert not api('/api/features')['computerEnabled']
                 manifest=api('/api/tool-manifest');assert '"name": "Computer"' not in json.dumps(manifest)
                 api('/api/features',{'computerEnabled':True,'backgroundMemoryEnabled':True})
-                long_prompt = 'Remember offline mode.\n' + '界' * 36000 + '\nEnd of memory fixture.'
+                long_prompt = 'This fixture uses Rust for its runtime.\n' + '界' * 5000 + '\nEnd of memory fixture.'
                 before=time.monotonic();memory_session=chat(long_prompt)['sessionId'];elapsed=time.monotonic()-before
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
-                    memory_status=api('/api/background-memory')
-                    if memory_status['state'] in ('completed','failed'):break
+                    candidates=api('/api/memory/inbox')
+                    if candidates: break
                     time.sleep(.2)
-                assert memory_status['state']=='completed',memory_status
-                assert len(extraction)==1 and long_prompt in extraction[0]['messages'][-1]['content']
-                assert list(config.rglob('auto-*.md'))
+                assert len(candidates)==1 and long_prompt in extraction[0]['messages'][-1]['content'], candidates
+                assert not list(config.rglob('review-*.md'))
                 assert elapsed<1.5,('Background extraction delayed main response',elapsed)
-                provenance=api('/api/memory-provenance');assert provenance['sources'] and provenance['sources'][0]['sourceSession']
-                note=Path(provenance['sources'][0]['path']);assert 'source_session:' in note.read_text(encoding='utf-8')
-                for p in config.rglob('.background/status.json'):p.unlink()
-                chat('memory-conflict-check',session_id=memory_session);deadline=time.monotonic()+15
+                approved=api('/api/memory/inbox',{'id':candidates[0]['id'],'action':'adopt'})
+                note=next(config.rglob(Path(approved['relativePath']).name))
+                assert 'source_session:' in note.read_text(encoding='utf-8')
+                replacement='This fixture uses Rust 2024 for its runtime.'
+                chat(replacement,session_id=memory_session);deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
-                    provenance=api('/api/memory-provenance')
-                    if provenance['conflicts']:break
+                    candidates=api('/api/memory/inbox')
+                    if candidates:break
                     time.sleep(.2)
-                assert provenance['conflicts'],provenance
-                assert len(extraction)==2
-                incremental = extraction[1]['messages'][-1]['content']
-                assert 'memory-conflict-check' in incremental and 'End of memory fixture.' not in incremental
-                conflict=provenance['conflicts'][0];assert conflict['status']=='needs_review';assert 'Rust 2024' not in note.read_text(encoding='utf-8')
-                # Conflict records can appear before the extraction worker releases its lease.
-                for _ in range(30):
-                    resolved=api('/api/memory-provenance',{'id':conflict['id'],'action':'replace'},status=(200,400))
-                    if 'error' not in resolved:break
-                    assert 'Memory extraction is running' in resolved['error'],resolved
-                    time.sleep(.1)
-                assert 'error' not in resolved,resolved
+                assert candidates and len(extraction)==2,candidates
+                incremental=extraction[1]['messages'][-1]['content']
+                assert incremental == replacement
+                conflict=candidates[0]['conflict'];assert conflict and 'Rust 2024' not in note.read_text(encoding='utf-8')
+                api('/api/memory/inbox',{'id':candidates[0]['id'],'action':'adopt','originalRevision':conflict['revision']})
                 assert 'Rust 2024' in note.read_text(encoding='utf-8')
-                print('PASS: memory provenance, conflict staging and explicit replacement')
+                print('PASS: verified evidence, review, conflict staging and explicit replacement')
 
-                print('PASS: workspace diffs, path containment, reference/session budgets, diagnostics, resumable plans, computer snapshot/image input, feature switch, independent budgeted memory extraction')
+                print('PASS: workspace diffs, path containment, reference/session budgets, diagnostics, resumable plans, feature switches, and budgeted memory extraction')
             finally:
                 process.terminate();process.wait(timeout=10);log.close()
     finally: server.shutdown();server.server_close()

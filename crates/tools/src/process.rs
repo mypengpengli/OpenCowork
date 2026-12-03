@@ -7,14 +7,33 @@ use std::time::{Duration, Instant};
 
 const CAPTURE_LIMIT: usize = 2 * 1024 * 1024;
 
-fn capture(mut reader: impl Read) -> io::Result<(String, bool)> {
+fn capture(
+    mut reader: impl Read,
+    log: Option<crate::tool_logs::SharedLog>,
+    stream: &str,
+) -> io::Result<(String, bool)> {
     let mut kept = Vec::new();
     let mut truncated = false;
     let mut buffer = [0; 8192];
+    let mut pending = Vec::new();
     loop {
         let count = reader.read(&mut buffer)?;
         if count == 0 {
+            if !pending.is_empty() {
+                crate::tool_logs::Log::output(log.as_ref(), stream, &pending);
+            }
             break;
+        }
+        if log.is_some() {
+            pending.extend_from_slice(&buffer[..count]);
+            let end = match std::str::from_utf8(&pending) {
+                Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                _ => pending.len(),
+            };
+            if end > 0 {
+                crate::tool_logs::Log::output(log.as_ref(), stream, &pending[..end]);
+                pending.drain(..end);
+            }
         }
         let retain = count.min(CAPTURE_LIMIT - kept.len());
         kept.extend_from_slice(&buffer[..retain]);
@@ -23,7 +42,27 @@ fn capture(mut reader: impl Read) -> io::Result<(String, bool)> {
     Ok((String::from_utf8_lossy(&kept).trim().to_string(), truncated))
 }
 
+#[cfg(test)]
 pub(super) fn run_shell(script: &str, timeout: Duration) -> io::Result<Value> {
+    run(script, timeout, None)
+}
+
+pub(super) fn run_logged_shell(script: &str, timeout: Duration) -> io::Result<Value> {
+    let log = crate::tool_logs::start();
+    let mut result = run(script, timeout, log.clone());
+    if let Some(id) = log.and_then(|log| crate::tool_logs::Log::finish(log, &result)) {
+        if let Ok(output) = &mut result {
+            output["log_material_id"] = id.into();
+        }
+    }
+    result
+}
+
+fn run(
+    script: &str,
+    timeout: Duration,
+    log: Option<crate::tool_logs::SharedLog>,
+) -> io::Result<Value> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -60,8 +99,9 @@ pub(super) fn run_shell(script: &str, timeout: Duration) -> io::Result<Value> {
     let mut stdin = child.stdin.take().expect("piped stdin");
     let script = script.as_bytes().to_vec();
     let writer = thread::spawn(move || stdin.write_all(&script));
-    let output = thread::spawn(move || capture(stdout));
-    let errors = thread::spawn(move || capture(stderr));
+    let err_log = log.clone();
+    let output = thread::spawn(move || capture(stdout, log, "stdout"));
+    let errors = thread::spawn(move || capture(stderr, err_log, "stderr"));
     let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -133,7 +173,7 @@ mod tests {
     #[test]
     fn output_limit_keeps_draining() {
         let input = vec![b'x'; CAPTURE_LIMIT + 100];
-        let (text, truncated) = capture(input.as_slice()).unwrap();
+        let (text, truncated) = capture(input.as_slice(), None, "stdout").unwrap();
         assert_eq!(text.len(), CAPTURE_LIMIT);
         assert!(truncated);
     }

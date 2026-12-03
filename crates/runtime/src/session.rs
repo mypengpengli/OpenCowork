@@ -117,6 +117,8 @@ pub struct Session {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub delivered_user_messages: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub memory_commits: std::collections::BTreeSet<String>,
     pub messages: Vec<ConversationMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_session_memory: Option<String>,
@@ -148,6 +150,7 @@ impl Session {
             workspace: None,
             title: None,
             delivered_user_messages: Default::default(),
+            memory_commits: Default::default(),
             messages: Vec::new(),
             current_session_memory: None,
             session_memory_state: SessionMemoryState::default(),
@@ -166,6 +169,7 @@ impl Session {
             workspace: None,
             title: None,
             delivered_user_messages: Default::default(),
+            memory_commits: Default::default(),
             messages,
             current_session_memory: None,
             session_memory_state: SessionMemoryState::default(),
@@ -184,6 +188,7 @@ impl Session {
             workspace: self.workspace.clone(),
             title: self.title.clone(),
             delivered_user_messages: self.delivered_user_messages.clone(),
+            memory_commits: self.memory_commits.clone(),
             messages,
             current_session_memory: self.current_session_memory.clone(),
             session_memory_state: self.session_memory_state.clone(),

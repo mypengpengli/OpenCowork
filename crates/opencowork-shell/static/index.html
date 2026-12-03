@@ -563,6 +563,7 @@
           </section>
 
           <section id="settings-memory-panel" class="settings-panel is-hidden">
+            <div id="memory-library" class="memory-library"></div>
             <header class="collection-header">
               <div>
                 <h3 data-i18n="memory.title">记忆管理</h3>
@@ -576,6 +577,7 @@
                   <span data-i18n="memory.scopeFilter">范围</span>
                   <select id="memory-scope-filter">
                     <option value="all" data-i18n="memory.scope.all">全部</option>
+                    <option value="personal" data-i18n="memory.scope.personal">个人</option>
                     <option value="project" data-i18n="memory.scope.project">项目</option>
                     <option value="team" data-i18n="memory.scope.team">团队</option>
                     <option value="session" data-i18n="memory.scope.session">会话</option>
@@ -619,6 +621,23 @@
                   <span id="memory-count-chip" class="status-tag">0 / 0</span>
                 </div>
 
+                <form id="memory-remember-form" class="drawer-toolbar memory-create-toolbar">
+                  <label class="compact-field compact-field--select">
+                    <span data-i18n="memory.rememberDestination">读取方式</span>
+                    <select id="memory-remember-destination">
+                      <option value="projectNote" data-i18n="memory.rememberNote">项目 · 按需召回</option>
+                      <option value="projectFixed" data-i18n="memory.rememberFixed">项目 · 每轮加载</option>
+                      <option value="personal" data-i18n="memory.rememberPersonal">个人 · 每轮加载</option>
+                    </select>
+                  </label>
+                  <label class="compact-field compact-field--grow">
+                    <span data-i18n="memory.rememberContent">记忆内容</span>
+                    <textarea id="memory-remember-content" rows="2" required></textarea>
+                  </label>
+                  <button class="primary-button" type="submit" data-i18n="memory.remember">记住</button>
+                </form>
+                <p id="memory-remember-status" class="drawer-note" role="status" hidden></p>
+
                 <div class="drawer-toolbar memory-create-toolbar">
                   <label class="compact-field compact-field--select">
                     <span data-i18n="memory.createScope">新建到</span>
@@ -646,6 +665,10 @@
                   </div>
                   <div class="page-actions">
                     <button id="memory-copy-path-button" class="ghost-button" type="button" data-i18n="memory.copyPath">复制路径</button>
+                    <button id="memory-source-button" class="ghost-button" type="button" data-i18n="memory.openSource" hidden>打开来源会话</button>
+                    <button id="memory-material-button" class="ghost-button" type="button" hidden>查看资料出处</button>
+                    <button id="memory-preview-button" class="ghost-button" type="button" hidden>预览 Wiki</button>
+                    <button id="memory-versions-button" class="ghost-button" type="button" hidden>历史版本</button>
                   </div>
                 </div>
 
@@ -1247,6 +1270,8 @@
           <p id="block-viewer-meta" class="drawer-note">0 chars</p>
         </div>
         <div class="page-actions">
+          <button id="block-viewer-action-button" class="ghost-button" type="button" hidden></button>
+          <button id="block-viewer-secondary-button" class="ghost-button" type="button" hidden></button>
           <button id="block-viewer-copy-button" class="ghost-button" type="button" data-i18n="message.copyBlock">
             复制块
           </button>

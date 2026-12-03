@@ -47,7 +47,7 @@ pub(super) async fn computer_screenshot(
 
 pub(super) fn context_reason(name: &str) -> &'static str {
     if name.contains("relevant-memory:") {
-        "按当前问题和工作区相关性召回；每轮最多 3 条，同条记忆间隔至少 6 条消息"
+        "按当前问题、笔记正文和工作区相关性召回，每轮最多 3 条"
     } else if name.contains("conditional-skill:") {
         "技能的路径条件匹配当前操作文件"
     } else if name.contains("skill:") {
@@ -56,6 +56,8 @@ pub(super) fn context_reason(name: &str) -> &'static str {
         "可用技能目录，供模型按需选择"
     } else if name.contains("session-memory") {
         "当前会话的工作摘要"
+    } else if name.ends_with("USER.md") {
+        "跨工作区的个人记忆"
     } else if name.contains("memory") {
         "项目或团队的持久记忆"
     } else if name.starts_with("instruction:") {

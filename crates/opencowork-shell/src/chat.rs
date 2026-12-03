@@ -82,10 +82,6 @@ impl Stream for ResponseStream {
     }
 }
 
-fn background_memory_schedule(state: &ShellState, session: &Session) {
-    super::background_memory::schedule(state.clone(), session.clone());
-}
-
 fn encode(message: &Message) -> Bytes {
     // All protocol fields are JSON-safe Rust primitives / serde values.
     let mut bytes = serde_json::to_vec(message).expect("serialize chat protocol");
@@ -267,6 +263,7 @@ async fn drive_turn(
     mut cancel: watch::Receiver<bool>,
     lease: TurnLease,
 ) {
+    let original_user_input = input.payload.input.clone();
     let mut progress = PartialTurn::new(input.session.clone(), &input.payload.input);
     if !input.reference_text.is_empty() {
         progress
@@ -387,8 +384,16 @@ async fn drive_turn(
         });
     }
     response.session = response.session.with_id(&session_id);
+    let mut memory_queued = false;
     if response.status == "completed" {
-        background_memory_schedule(&state, &response.session);
+        match super::memory_queue::prepare(&state, &turn_id, &session_id, &original_user_input) {
+            Ok(Some(id)) => {
+                memory_queued = true;
+                response.session.memory_commits.insert(id);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("Could not enqueue memory for {turn_id}: {error}"),
+        }
         super::learning::schedule(state.clone(), response.session.clone());
     }
     let save_id = session_id.clone();
@@ -399,6 +404,9 @@ async fn drive_turn(
         let _ = std::fs::remove_file(&journal);
     }
     drop(lease);
+    if memory_queued && matches!(&saved, Ok(Ok(_))) {
+        super::memory_queue::kick(&state);
+    }
     let message = match saved {
         Ok(Ok(_)) => Message::Complete { response },
         error => Message::Error {
