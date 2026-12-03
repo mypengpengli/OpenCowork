@@ -63,6 +63,7 @@ def check(executable):
             (project/'fixture.txt').write_text('changed 中文\n',encoding='utf-8')
             (project/'large.txt').write_text('界'*30000,encoding='utf-8')
             settings={'model':'fixture','permissionMode':'danger-full-access','provider':{'name':'Fixture','apiKeyEnv':'FEATURE_TEST_KEY','baseUrl':f'http://127.0.0.1:{server.server_port}/v1','timeoutMs':30000},'teamMemorySync':{'enabled':False}}
+            settings['memory']={'policy':'conservative','dreaming':{'enabled':False}}
             (project/'.opencowork/settings.json').write_text(json.dumps(settings))
             with socket.socket() as listener: listener.bind(('127.0.0.1',0)); port=listener.getsockname()[1]
             env={k:v for k,v in os.environ.items() if not k.startswith('OPENCOWORK_')}
@@ -124,7 +125,7 @@ def check(executable):
                     candidates=api('/api/memory/inbox')
                     if candidates: break
                     time.sleep(.2)
-                assert len(candidates)==1 and long_prompt in extraction[0]['messages'][-1]['content'], candidates
+                assert len(candidates)==1 and json.loads(extraction[0]['messages'][-1]['content'])['user'] == long_prompt, candidates
                 assert not list(config.rglob('review-*.md'))
                 assert elapsed<1.5,('Background extraction delayed main response',elapsed)
                 approved=api('/api/memory/inbox',{'id':candidates[0]['id'],'action':'adopt'})
@@ -137,8 +138,9 @@ def check(executable):
                     if candidates:break
                     time.sleep(.2)
                 assert candidates and len(extraction)==2,candidates
-                incremental=extraction[1]['messages'][-1]['content']
-                assert incremental == replacement
+                incremental=json.loads(extraction[1]['messages'][-1]['content'])
+                assert incremental['user'] == replacement
+                assert [row['text'] for row in incremental['transcript'] if row['role']=='user'] == [replacement]
                 conflict=candidates[0]['conflict'];assert conflict and 'Rust 2024' not in note.read_text(encoding='utf-8')
                 api('/api/memory/inbox',{'id':candidates[0]['id'],'action':'adopt','originalRevision':conflict['revision']})
                 assert 'Rust 2024' in note.read_text(encoding='utf-8')

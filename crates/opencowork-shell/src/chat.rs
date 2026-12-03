@@ -28,6 +28,7 @@ pub(super) type TurnRegistry = Arc<Mutex<BTreeMap<String, ActiveTurn>>>;
 pub(super) struct ActiveTurn {
     pub(super) session_id: String,
     pub(super) cancel: watch::Sender<bool>,
+    pub(super) workspace: std::path::PathBuf,
 }
 
 struct TurnLease {
@@ -146,6 +147,7 @@ pub(super) async fn stream_turn(
             ActiveTurn {
                 session_id: session_id.clone(),
                 cancel: cancel_tx,
+                workspace: state.cwd.clone(),
             },
         );
     }
@@ -264,6 +266,7 @@ async fn drive_turn(
     lease: TurnLease,
 ) {
     let original_user_input = input.payload.input.clone();
+    let transcript_start = input.session.messages.len();
     let mut progress = PartialTurn::new(input.session.clone(), &input.payload.input);
     if !input.reference_text.is_empty() {
         progress
@@ -364,7 +367,7 @@ async fn drive_turn(
             progress.finish(&message);
             ChatResponse {
                 session_id: session_id.clone(),
-                session: progress.session,
+                session: std::mem::take(&mut progress.session),
                 events: progress.events,
                 iterations: progress.iterations,
                 estimated_prompt_tokens: 0,
@@ -386,7 +389,14 @@ async fn drive_turn(
     response.session = response.session.with_id(&session_id);
     let mut memory_queued = false;
     if response.status == "completed" {
-        match super::memory_queue::prepare(&state, &turn_id, &session_id, &original_user_input) {
+        match super::memory_queue::prepare(
+            &state,
+            &turn_id,
+            &session_id,
+            &original_user_input,
+            &progress.session.messages,
+            transcript_start,
+        ) {
             Ok(Some(id)) => {
                 memory_queued = true;
                 response.session.memory_commits.insert(id);
@@ -394,7 +404,6 @@ async fn drive_turn(
             Ok(None) => {}
             Err(error) => eprintln!("Could not enqueue memory for {turn_id}: {error}"),
         }
-        super::learning::schedule(state.clone(), response.session.clone());
     }
     let save_id = session_id.clone();
     let save_session = response.session.clone();

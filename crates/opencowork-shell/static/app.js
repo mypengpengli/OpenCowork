@@ -7378,6 +7378,14 @@ const memoryLibrary = initMemoryLibrary({
   documents: currentMemoryDocuments,
   refreshMemory: loadMemoryData,
   openDocument: openMemoryPreview,
+  async editGoals(template) {
+    await selectMemoryDocument({ scope: 'project', relativePath: 'DREAM.md' })
+    if (!state.memory.selectedDocument?.exists) {
+      state.memory.draftContent = template
+      renderMemoryPanel()
+    }
+    els.memoryContent.focus()
+  },
   openSession: async id => { setView('chat'); await loadSession(id) },
   openExcerpt: openMaterialExcerpt,
   openOriginal: openMaterialOriginal,

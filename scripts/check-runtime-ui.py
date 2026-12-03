@@ -12,6 +12,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
         def emit(delta, reason=None):
             self.wfile.write(('data: '+json.dumps({'choices':[{'index':0,'delta':delta,'finish_reason':reason}]})+'\n\n').encode()); self.wfile.flush()
+        if any('You are organizing durable project memory.' in str(m.get('content')) for m in body['messages'] if m['role'] == 'system'):
+            emit({'content':'{}'}); emit({},'stop')
+            self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush(); return
         if any('UI created task' in str(m.get('content')) for m in body['messages']):
             if not any(m['role']=='tool' for m in body['messages']):
                 time.sleep(3)
@@ -107,6 +110,15 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
             viewer.get_by_role('button', name='项目验收后四十五天支付尾款。').click()
             expect(viewer).to_contain_text('项目验收后四十五天支付尾款。')
             page.locator('#block-viewer-close-button').click()
+            dreams = library.locator('details').filter(has=page.locator('summary', has_text='整理记录')).first
+            dreams.locator('summary').first.click()
+            policy = dreams.get_by_label('记忆写入档位')
+            expect(policy).to_have_value('autonomous')
+            policy.select_option('conservative')
+            dreams.get_by_role('button', name='保存整理设置').click()
+            expect(policy).to_have_value('conservative')
+            dreams.get_by_role('button', name='立即整理', exact=True).click()
+            expect(dreams.get_by_text('已完成', exact=False)).to_be_visible(timeout=20000)
             page.locator('#nav-settings-button').click()
             page.locator('[data-settings-tab="permission"]').click()
             expect(page.locator('#subagent-concurrency')).to_have_value('6')

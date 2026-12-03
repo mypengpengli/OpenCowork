@@ -5,7 +5,7 @@ pub(super) struct Search {
     #[serde(default)]
     all: bool,
 }
-fn excerpt(text: &str, query: &str) -> Option<String> {
+pub(super) fn excerpt(text: &str, query: &str) -> Option<String> {
     let lower = text.to_lowercase();
     let position = lower.find(query)?;
     // Lowercasing can change UTF-8 byte lengths; positions are used only in the

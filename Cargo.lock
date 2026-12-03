@@ -2348,6 +2348,7 @@ name = "opencowork-tools"
 version = "0.6.0"
 dependencies = [
  "base64",
+ "chrono",
  "glob",
  "lopdf",
  "lsp-types",

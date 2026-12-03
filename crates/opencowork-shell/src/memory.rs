@@ -129,7 +129,12 @@ pub(super) fn sync_project_pin(
         return Ok(());
     };
     let marker = format!(" <!-- memory:{id} -->");
-    if !original.lines().any(|line| line.ends_with(&marker)) {
+    let pinned = |line: &str| {
+        line.strip_suffix(" <!-- pinned:user -->")
+            .unwrap_or(line)
+            .ends_with(&marker)
+    };
+    if !original.lines().any(pinned) {
         return Ok(());
     }
     let summary = content.map(|text| {
@@ -142,10 +147,10 @@ pub(super) fn sync_project_pin(
     let updated = original
         .lines()
         .filter_map(|line| {
-            if line.ends_with(&marker) {
+            if pinned(line) {
                 summary
                     .as_ref()
-                    .map(|summary| format!("- {summary}{marker}"))
+                    .map(|summary| format!("- {summary}{marker} <!-- pinned:user -->"))
             } else {
                 Some(line.to_string())
             }
@@ -392,11 +397,11 @@ pub(super) fn save(
                 });
             let entry = if linked {
                 format!(
-                    "- {} <!-- memory:{id} -->",
+                    "- {} <!-- memory:{id} --> <!-- pinned:user -->",
                     fact.split_whitespace().collect::<Vec<_>>().join(" ")
                 )
             } else {
-                format!("- {}", fact.replace('\n', "\n  "))
+                format!("- {} <!-- pinned:user -->", fact.replace('\n', "\n  "))
             };
             let heading = if scope == "personal" {
                 "# Personal memory"
@@ -405,7 +410,12 @@ pub(super) fn save(
             };
             let previous = previous.as_deref().unwrap_or(heading);
             let wrapped = format!("\n{}\n", previous.trim_end());
-            let content = if wrapped.contains(&format!("\n{entry}\n")) {
+            let legacy = entry
+                .strip_suffix(" <!-- pinned:user -->")
+                .unwrap_or(&entry);
+            let content = if wrapped.contains(&format!("\n{entry}\n"))
+                || wrapped.contains(&format!("\n{legacy}\n"))
+            {
                 previous.to_string()
             } else {
                 format!("{}\n\n{entry}\n", previous.trim_end())
