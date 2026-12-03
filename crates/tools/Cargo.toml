@@ -24,6 +24,11 @@ opencowork-mcp = { path = "../mcp" }
 opencowork-plugins = { path = "../plugins" }
 opencowork-runtime = { path = "../runtime" }
 opencowork-skills = { path = "../skills" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+lopdf = { version = "0.38", default-features = false }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+quick-xml = "0.38"
+uuid.workspace = true
 
 [target."cfg(windows)".dependencies]
 windows-capture = "2.0.1"

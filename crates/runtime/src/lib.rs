@@ -37,12 +37,13 @@ pub use conversation::{
     RuntimeError, RuntimeObserver, RuntimePromptAugmenter, RuntimePromptUpdate,
     RuntimeToolDefinition, StaticToolExecutor, ToolError, ToolExecutor, TurnLimits, TurnSummary,
 };
-pub use durable::{write_json_atomic, ExclusiveLease};
+pub use durable::{write_file_atomic, write_json_atomic, ExclusiveLease};
 pub use hooks::{HookOutcome, HookRunner};
 pub use memory::{
-    discover_project_memory_source, discover_relevant_memory_sources,
-    discover_relevant_memory_sources_with_provider, discover_team_memory_source,
-    hydrate_current_session_memory, load_current_session_memory_source, project_memory_entrypoint,
+    discover_personal_memory_source, discover_project_memory_source,
+    discover_relevant_memory_sources, discover_relevant_memory_sources_with_provider,
+    discover_team_memory_source, fixed_memory_fits, hydrate_current_session_memory,
+    load_current_session_memory_source, personal_memory_entrypoint, project_memory_entrypoint,
     project_memory_root, project_session_memory_path, project_session_memory_state_path,
     project_team_memory_entrypoint, project_team_memory_root, refresh_current_session_memory,
     refresh_current_session_memory_with_provider, should_report_instruction_file,

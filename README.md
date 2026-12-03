@@ -135,7 +135,11 @@ Markdown 使用受限的本地 DOM 渲染，不执行模型返回的 HTML，也�
 
 文件／会话引用最多 8 项，每项 12000 字符、总计 24000 字符，界面显示截断及估算 token 用量，引用随用户消息保存。Git 审阅包含暂存区与工作区差异，写入前检查内容版本，并为恢复操作保存原内容。
 
-前台记忆检索采用有界文本匹配，最多选取 3 条／6000 字符，不为挑选记忆额外调用模型。后台记忆提取和技能候选生成需在设置中开启；候选附带来源证据并支持人工审阅，采用后写入项目的 `.opencowork/skills/learned-*/SKILL.md`。
+在 **设置 → 记忆** 可手工保存项目笔记、固定项目规则或固定个人偏好。聊天中的 `/remember`、`/remember --pin` 和 `/remember --personal` 提供相同入口。每轮按问题匹配最多 3 条项目笔记、合计 6000 字符。启用后台记忆后，带原话的候选进入待审核列表；采用后才写入正式笔记，更正前的内容可在历史版本中查看。
+
+**资料与日志** 可以导入文本 PDF、DOCX、TXT、MD、LOG 或 JSONL。原件按工作区留在本机，SQLite 搜索返回带页码、段落或日志行号的片段。扫描 PDF 会显示「需要 OCR」。也可开启保留终端命令日志。**项目 Wiki** 用主题页链接到确认过的笔记和出处，按需打开。数据位置和读写流程见 [记忆实现说明](MEMORY_PLAN.md#2026-12-01-实现与使用)。
+
+技能候选生成在设置中单独开启。审核采用后写入项目的 `.opencowork/skills/learned-*/SKILL.md`。
 
 ### 团队记忆同步（可选）
 
@@ -154,6 +158,7 @@ Markdown 使用受限的本地 DOM 渲染，不执行模型返回的 HTML，也�
 | 电脑控制 `computer.enabled` | 开启 |
 | 浏览器控制 `browser.enabled` | 开启 |
 | 后台记忆提取 `memory.backgroundEnabled` | 关闭 |
+| 保留终端日志 `memory.keepToolLogs` | 关闭 |
 | 技能候选生成 `learning.enabled` | 关闭 |
 | 技能自动采用 `learning.autoAdopt` | 关闭 |
 | 模型迭代上限 `execution.maxIterations` | 0（不限；正整数设置上限） |

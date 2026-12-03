@@ -1882,6 +1882,19 @@ button:disabled {
   margin-top: 18px;
 }
 
+.memory-library {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.memory-library .drawer-note:empty { display: none; }
+.memory-library summary { cursor: pointer; font-weight: 600; }
+.memory-library .settings-list { gap: 8px; margin-top: 8px; }
+.memory-library .page-actions { flex-wrap: wrap; }
+.memory-library-input { max-width: 100%; min-width: 10rem; color: inherit; }
+.memory-library .settings-list-card { padding: 12px; }
+
 .memory-documents-card .settings-list {
   width: auto;
   margin: 0;

@@ -316,6 +316,7 @@ pub fn compact_session_with_summary(
             workspace: session.workspace.clone(),
             title: session.title.clone(),
             delivered_user_messages: session.delivered_user_messages.clone(),
+            memory_commits: session.memory_commits.clone(),
             messages: compacted_messages,
             current_session_memory: if generated.is_some() {
                 None
@@ -433,6 +434,7 @@ fn compact_session_with_session_memory(
             workspace: session.workspace.clone(),
             title: session.title.clone(),
             delivered_user_messages: session.delivered_user_messages.clone(),
+            memory_commits: session.memory_commits.clone(),
             messages: compacted_messages,
             current_session_memory: session.current_session_memory.clone(),
             session_memory_state,

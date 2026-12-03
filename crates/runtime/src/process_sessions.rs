@@ -75,6 +75,8 @@ pub struct ProcessSession {
     pub error: Option<String>,
     pub deadline: u64,
     pub truncated: bool,
+    #[serde(default)]
+    pub keep_log: bool,
 }
 #[derive(Clone)]
 pub struct ProcessStore {
@@ -152,6 +154,13 @@ impl ProcessStore {
             error: None,
             deadline: now_ms() + timeout_ms.clamp(1000, 86400000),
             truncated: false,
+            keep_log: self.home.parent().is_some_and(|home| {
+                crate::ConfigLoader::new(cwd.to_owned(), home.to_owned())
+                    .load()
+                    .is_ok_and(|config| {
+                        config.merged()["memory"]["keepToolLogs"].as_bool() == Some(true)
+                    })
+            }),
         };
         self.save(&record)?;
         self.submit(&json!({"action":"start","id":record.id}))?;

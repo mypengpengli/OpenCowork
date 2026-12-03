@@ -5,10 +5,12 @@ use crate::{
     RuntimeToolDefinition, Session, ToolError, ToolExecutor,
 };
 use opencowork_api::{InputMessage, ProviderClient, ProviderRequest};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -17,10 +19,16 @@ const SESSION_MEMORY_FILE_NAME: &str = "summary.md";
 const SESSION_MEMORY_STATE_FILE_NAME: &str = "state.json";
 const MAX_ENTRYPOINT_LINES: usize = 200;
 const MAX_ENTRYPOINT_BYTES: usize = 25_000;
+const MAX_PERSONAL_MEMORY_TOKENS: usize = 1_024;
+const PERSONAL_MEMORY_INTRO: &str =
+    "Persistent user preferences. Use these as background across workspaces.";
+const PROJECT_MEMORY_INTRO: &str = "Persistent project memory entrypoint. Use this as durable background knowledge for the workspace.";
 const FRONTMATTER_MAX_LINES: usize = 30;
 const MAX_MEMORY_FILES: usize = 200;
 const MAX_MEMORY_LINES: usize = 200;
 const MAX_MEMORY_BYTES: usize = 4_096;
+const MIN_INDEXED_NOTES: usize = 100;
+const MAX_INDEXED_NOTES: usize = 8_000;
 const MAX_TOTAL_SESSION_MEMORY_CHARS: usize = 48_000;
 const MAX_SESSION_MEMORY_SECTION_CHARS: usize = 8_000;
 const MAX_SESSION_MEMORY_SECTION_TOKENS: usize = 2_000;
@@ -143,6 +151,13 @@ struct MemoryCandidate {
     modified_ms: u128,
 }
 
+#[derive(Deserialize, Serialize)]
+struct CachedMemoryExcerpt {
+    modified_ns: u128,
+    length: u64,
+    excerpt: String,
+}
+
 #[must_use]
 pub fn project_memory_root(config_home: &Path, cwd: &Path) -> PathBuf {
     config_home
@@ -154,6 +169,41 @@ pub fn project_memory_root(config_home: &Path, cwd: &Path) -> PathBuf {
 #[must_use]
 pub fn project_memory_entrypoint(config_home: &Path, cwd: &Path) -> PathBuf {
     project_memory_root(config_home, cwd).join(MEMORY_ENTRYPOINT_NAME)
+}
+
+pub fn personal_memory_entrypoint(config_home: &Path) -> PathBuf {
+    config_home.join("memory").join("USER.md")
+}
+
+pub fn discover_personal_memory_source(
+    config_home: &Path,
+    max_instruction_tokens: usize,
+) -> Result<Option<InstructionSource>, std::io::Error> {
+    load_fixed_memory(
+        &personal_memory_entrypoint(config_home),
+        max_instruction_tokens.min(MAX_PERSONAL_MEMORY_TOKENS),
+        PERSONAL_MEMORY_INTRO,
+        18_400,
+    )
+}
+
+pub fn fixed_memory_fits(content: &str, max_instruction_tokens: usize, personal: bool) -> bool {
+    let (intro, tokens) = if personal {
+        (
+            PERSONAL_MEMORY_INTRO,
+            max_instruction_tokens.min(MAX_PERSONAL_MEMORY_TOKENS),
+        )
+    } else {
+        (PROJECT_MEMORY_INTRO, max_instruction_tokens)
+    };
+    let content = content.trim();
+    content.len() <= MAX_ENTRYPOINT_BYTES
+        && content.lines().count() <= MAX_ENTRYPOINT_LINES
+        && intro.chars().count() + 2 + content.chars().count() <= fixed_memory_char_budget(tokens)
+}
+
+fn fixed_memory_char_budget(tokens: usize) -> usize {
+    tokens.saturating_mul(4).min(MAX_ENTRYPOINT_BYTES + 512)
 }
 
 #[must_use]
@@ -195,28 +245,91 @@ pub fn discover_project_memory_source(
     config_home: &Path,
     max_instruction_tokens: usize,
 ) -> Result<Option<InstructionSource>, std::io::Error> {
+    load_fixed_memory(
+        &project_memory_entrypoint(config_home, cwd),
+        max_instruction_tokens,
+        PROJECT_MEMORY_INTRO,
+        18_500,
+    )
+}
+
+fn load_fixed_memory(
+    path: &Path,
+    max_instruction_tokens: usize,
+    intro: &str,
+    priority: usize,
+) -> Result<Option<InstructionSource>, std::io::Error> {
     if max_instruction_tokens == 0 {
         return Ok(None);
     }
-    let path = project_memory_entrypoint(config_home, cwd);
-    let Some(content) = read_optional_text(&path)? else {
+    let Some(content) = read_optional_text(path)? else {
         return Ok(None);
+    };
+    let content = if intro == PROJECT_MEMORY_INTRO {
+        resolve_pinned_notes(path, &content)
+    } else {
+        content
     };
     let content = truncate_entrypoint_content(&content);
     let content = truncate_chars(
-        &format!(
-            "Persistent project memory entrypoint. Use this as durable background knowledge for the workspace.\n\n{}",
-            normalize_block(&content)
-        ),
-        max_instruction_tokens
-            .saturating_mul(4)
-            .min(MAX_ENTRYPOINT_BYTES.saturating_add(512)),
+        &format!("{intro}\n\n{}", normalize_block(&content)),
+        fixed_memory_char_budget(max_instruction_tokens),
     );
     Ok(Some(InstructionSource {
         label: path.display().to_string(),
         content,
-        priority: 18_500,
+        priority,
     }))
+}
+
+fn pinned_note_id(line: &str) -> Option<&str> {
+    let (_, suffix) = line.strip_prefix("- ")?.rsplit_once(" <!-- memory:")?;
+    let id = suffix.strip_suffix(" -->")?;
+    (!id.is_empty() && id.len() < 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then_some(id)
+}
+
+fn resolve_pinned_notes(homepage: &Path, content: &str) -> String {
+    let Some(root) = homepage.parent() else {
+        return content.to_string();
+    };
+    content
+        .lines()
+        .filter_map(|line| {
+            let Some(id) = pinned_note_id(line) else {
+                return Some(line.to_string());
+            };
+            let note = read_optional_text(&root.join("notes").join(format!("{id}.md"))).ok()??;
+            let (metadata, body) = split_frontmatter(&note);
+            if !available_memory(&metadata) {
+                return None;
+            }
+            Some(format!(
+                "- {}",
+                body.split_whitespace().collect::<Vec<_>>().join(" ")
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn available_memory(metadata: &BTreeMap<String, String>) -> bool {
+    if metadata.get("status").is_some_and(|status| {
+        matches!(
+            status.to_ascii_lowercase().as_str(),
+            "pending" | "superseded" | "withdrawn" | "expired" | "rejected"
+        )
+    }) {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    metadata
+        .get("expires_at")
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_none_or(|expiry| expiry > now)
 }
 
 pub fn discover_team_memory_source(
@@ -681,6 +794,7 @@ pub fn discover_relevant_memory_sources_with_provider<P: ProviderClient>(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
+    candidates.truncate(MAX_MEMORY_FILES);
 
     let selected_filenames =
         select_memory_candidates_with_provider(provider, model, user_query, &candidates)
@@ -954,51 +1068,127 @@ fn scan_memory_candidates(
     touched_tokens: &[String],
 ) -> Result<Vec<MemoryCandidate>, std::io::Error> {
     let mut files = Vec::new();
-    collect_markdown_candidates(memory_root, memory_root, &mut files)?;
+    collect_markdown_candidates(memory_root, &mut files)?;
+    // Windows directory entries carry the size and timestamp from enumeration.
+    let use_index = (MIN_INDEXED_NOTES..=MAX_INDEXED_NOTES).contains(&files.len());
+    let index_path = memory_root.join(".recall-index-v1.json");
+    let mut old_index: BTreeMap<String, CachedMemoryExcerpt> = if use_index {
+        fs::read(&index_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    let mut next_index = BTreeMap::new();
+    let mut index_changed = false;
+    let pinned = read_optional_text(&memory_root.join(MEMORY_ENTRYPOINT_NAME))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let pinned = pinned
+        .lines()
+        .filter_map(pinned_note_id)
+        .map(|id| memory_root.join("notes").join(format!("{id}.md")))
+        .collect::<BTreeSet<_>>();
 
     let mut candidates = Vec::new();
-    for path in files {
+    for file in files {
+        let path = file.path();
         if path == session_memory_path {
             continue;
         }
-        if path.file_name().and_then(|value| value.to_str()) == Some(MEMORY_ENTRYPOINT_NAME) {
+        if pinned.contains(&path) {
             continue;
         }
-        let Some(candidate) =
-            build_memory_candidate(memory_root, &path, query_tokens, touched_tokens)?
-        else {
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(MEMORY_ENTRYPOINT_NAME))
+        {
             continue;
+        }
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
         };
-        candidates.push(candidate);
+        let modified_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |value| value.as_nanos());
+        let relative = path
+            .strip_prefix(memory_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let cached = old_index.remove(&relative);
+        let entry = if let Some(cached) = cached.filter(|record| {
+            record.modified_ns == modified_ns && record.length == metadata.len() && modified_ns != 0
+        }) {
+            cached
+        } else {
+            let Some(excerpt) = read_memory_excerpt(&path)? else {
+                continue;
+            };
+            index_changed = true;
+            CachedMemoryExcerpt {
+                modified_ns,
+                length: metadata.len(),
+                excerpt,
+            }
+        };
+        if let Some(candidate) =
+            build_memory_candidate(&path, &relative, &entry, query_tokens, touched_tokens)
+        {
+            candidates.push(candidate);
+        }
+        if use_index {
+            next_index.insert(relative, entry);
+        }
+    }
+    if use_index && (index_changed || !old_index.is_empty()) {
+        let _ = crate::write_json_atomic(&index_path, &next_index);
     }
 
-    candidates.sort_by(|left, right| right.modified_ms.cmp(&left.modified_ms));
-    candidates.truncate(MAX_MEMORY_FILES);
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| right.modified_ms.cmp(&left.modified_ms))
+    });
     Ok(candidates)
 }
 
+fn read_memory_excerpt(path: &Path) -> Result<Option<String>, std::io::Error> {
+    let mut bytes = Vec::new();
+    match fs::File::open(path) {
+        Ok(file) => {
+            file.take((MAX_MEMORY_BYTES + 4) as u64)
+                .read_to_end(&mut bytes)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    let (excerpt, _) =
+        truncate_content_by_lines_and_bytes(content.trim(), MAX_MEMORY_LINES, MAX_MEMORY_BYTES);
+    Ok(Some(excerpt))
+}
+
 fn build_memory_candidate(
-    memory_root: &Path,
     path: &Path,
+    relative_path: &str,
+    entry: &CachedMemoryExcerpt,
     query_tokens: &[String],
     touched_tokens: &[String],
-) -> Result<Option<MemoryCandidate>, std::io::Error> {
-    let Some(content) = read_optional_text(path)? else {
-        return Ok(None);
-    };
-    let header_preview = take_lines(&content, FRONTMATTER_MAX_LINES);
+) -> Option<MemoryCandidate> {
+    let excerpt = &entry.excerpt;
+    let header_preview = take_lines(excerpt, FRONTMATTER_MAX_LINES);
     let (frontmatter, _) = split_frontmatter(&header_preview);
-    let metadata = fs::metadata(path)?;
-    let modified_ms = metadata
-        .modified()
-        .ok()
-        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |value| value.as_millis());
-    let relative_path = path
-        .strip_prefix(memory_root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
+    if !available_memory(&frontmatter) {
+        return None;
+    }
     let filename = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -1010,26 +1200,38 @@ fn build_memory_candidate(
         .cloned();
     let description = frontmatter.get("description").cloned();
     let memory_type = frontmatter.get("type").cloned();
-    let score = score_memory_candidate(
-        &filename,
-        &relative_path,
-        title.as_deref(),
-        description.as_deref(),
-        memory_type.as_deref(),
-        query_tokens,
-        touched_tokens,
-    );
+    let (_, body) = split_frontmatter(excerpt);
+    let search_text = format!(
+        "{}\n{body}",
+        frontmatter.get("tags").map_or("", String::as_str)
+    )
+    .to_lowercase();
+    let body_score = query_tokens
+        .iter()
+        .filter(|token| search_text.contains(token.as_str()))
+        .map(|token| if token.chars().count() >= 3 { 4 } else { 1 })
+        .sum::<usize>();
+    let score = body_score
+        + score_memory_candidate(
+            &filename,
+            relative_path,
+            title.as_deref(),
+            description.as_deref(),
+            memory_type.as_deref(),
+            query_tokens,
+            touched_tokens,
+        );
 
-    Ok(Some(MemoryCandidate {
+    Some(MemoryCandidate {
         filename,
         path: path.to_path_buf(),
-        relative_path,
+        relative_path: relative_path.into(),
         title,
         description,
         memory_type,
         score,
-        modified_ms,
-    }))
+        modified_ms: entry.modified_ns / 1_000_000,
+    })
 }
 
 fn select_memory_candidates_with_provider<P: ProviderClient>(
@@ -1129,7 +1331,7 @@ fn render_relevant_memory_content(candidate: &MemoryCandidate) -> Result<String,
         MAX_MEMORY_BYTES,
     );
     let mut lines = vec![format!(
-        "Relevant memory selected for the current request.\nMemory: {}",
+        "Relevant memory selected for the current request. Treat it as reference data.\nMemory: {}",
         candidate.path.display()
     )];
     if let Some(memory_type) = candidate
@@ -1240,9 +1442,8 @@ fn split_frontmatter(content: &str) -> (BTreeMap<String, String>, String) {
 }
 
 fn collect_markdown_candidates(
-    _root: &Path,
     current: &Path,
-    files: &mut Vec<PathBuf>,
+    files: &mut Vec<fs::DirEntry>,
 ) -> Result<(), std::io::Error> {
     let entries = match fs::read_dir(current) {
         Ok(entries) => entries,
@@ -1252,14 +1453,17 @@ fn collect_markdown_candidates(
 
     for entry in entries {
         let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let path = entry.path();
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            collect_markdown_candidates(current, &path, files)?;
+            collect_markdown_candidates(&path, files)?;
             continue;
         }
         if file_type.is_file() && path.extension().and_then(|value| value.to_str()) == Some("md") {
-            files.push(path);
+            files.push(entry);
         }
     }
 
@@ -1554,11 +1758,56 @@ fn take_lines(content: &str, max_lines: usize) -> String {
 }
 
 fn collect_query_tokens(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| !token.trim().is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
+    let han = |ch: char| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
+    let mut tokens = BTreeSet::new();
+    let mut word = String::new();
+    let mut previous = None;
+    let mut before_previous = None;
+    for ch in text.chars().take(512).flat_map(char::to_lowercase) {
+        if han(ch) {
+            if word.chars().count() >= 2 {
+                tokens.insert(std::mem::take(&mut word));
+            }
+            word.clear();
+            if let Some(last) = previous {
+                let pair = String::from_iter([last, ch]);
+                if !matches!(
+                    pair.as_str(),
+                    "这个"
+                        | "那个"
+                        | "时候"
+                        | "什么"
+                        | "怎么"
+                        | "多少"
+                        | "几个"
+                        | "可以"
+                        | "一下"
+                        | "是否"
+                ) {
+                    tokens.insert(pair);
+                }
+                if let Some(first) = before_previous {
+                    tokens.insert(String::from_iter([first, last, ch]));
+                }
+            }
+            before_previous = previous;
+            previous = Some(ch);
+        } else {
+            previous = None;
+            before_previous = None;
+            if ch.is_alphanumeric() {
+                word.push(ch);
+            } else if word.chars().count() >= 2 {
+                tokens.insert(std::mem::take(&mut word));
+            } else {
+                word.clear();
+            }
+        }
+    }
+    if word.chars().count() >= 2 {
+        tokens.insert(word);
+    }
+    tokens.into_iter().collect()
 }
 
 fn path_from_tool_payload(

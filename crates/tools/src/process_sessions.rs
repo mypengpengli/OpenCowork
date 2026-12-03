@@ -85,7 +85,11 @@ fn run(input: &Value) -> Result<Value, String> {
             }
         }
         return if action == "inspect" {
-            Ok(json!(process))
+            let mut response = json!(process);
+            if let Some(id) = crate::tool_logs::retain_process(&home, &process) {
+                response["logMaterialId"] = id.into();
+            }
+            Ok(response)
         } else {
             store.read(
                 id,

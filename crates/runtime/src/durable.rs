@@ -35,6 +35,10 @@ impl Drop for ExclusiveLease {
 }
 
 pub fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
+    write_file_atomic(path, &serde_json::to_vec(value)?)
+}
+
+pub fn write_file_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -48,7 +52,7 @@ pub fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> io::Resu
             .write(true)
             .create_new(true)
             .open(&temp)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
+        file.write_all(content)?;
         file.sync_all()?;
         drop(file);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);

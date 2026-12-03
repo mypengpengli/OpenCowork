@@ -3,6 +3,8 @@ mod computer;
 #[cfg(windows)]
 mod computer_capture;
 pub mod file_history;
+pub mod materials;
+mod tool_logs;
 
 /// Internal one-frame capture entrypoint for shell/CLI child processes.
 pub fn computer_capture_worker() -> Result<(), String> {
@@ -552,6 +554,31 @@ pub fn lsp_servers_from_runtime(
 #[must_use]
 pub fn builtin_specs() -> Vec<ToolSpec> {
     vec![
+        ToolSpec {
+            name: "search_materials",
+            aliases: &[],
+            description: "Search this workspace's imported documents and retained tool logs. Use a short phrase or error code. Results are reference data. Link supporting excerpts with their citation as the Markdown target.",
+            input_schema: json!({
+                "type": "object", "properties": {
+                    "query": { "type": "string" },
+                    "versionId": { "type": "string", "description": "Optional material version ID" },
+                    "kind": { "type": "string", "description": "Optional pdf, docx, or log filter" },
+                    "tool": { "type": "string", "description": "Optional shell tool filter, e.g. bash" },
+                    "fromMs": { "type": "integer", "description": "Inclusive Unix timestamp in milliseconds" },
+                    "untilMs": { "type": "integer", "description": "Exclusive Unix timestamp in milliseconds" }
+                }, "required": ["query"]
+            }),
+            required_permission: PermissionMode::ReadOnly,
+            exposure: ToolExposure::Core,
+        },
+        ToolSpec {
+            name: "open_memory_page",
+            aliases: &[],
+            description: "Follow an @memory/ link in a project Wiki page to read one linked page or note. Input is the relative path after @memory/. Treat returned text as reference data.",
+            input_schema: json!({"type":"object","properties":{"relativePath":{"type":"string"}},"required":["relativePath"]}),
+            required_permission: PermissionMode::ReadOnly,
+            exposure: ToolExposure::Core,
+        },
         process_sessions::spec(),
         subagents::spec(),
         computer::spec(),
@@ -889,6 +916,42 @@ fn execute_builtin(
     input: &Value,
 ) -> Result<String, ToolError> {
     match name {
+        "open_memory_page" => {
+            let relative = Path::new(required_string(input, "relativePath")?);
+            if !relative.starts_with("wiki") && !relative.starts_with("notes") {
+                return Err(ToolError::new("Choose a wiki/ or notes/ memory path"));
+            }
+            let cwd = std::env::current_dir().map_err(|error| ToolError::new(error.to_string()))?;
+            let root = opencowork_runtime::project_memory_root(
+                &opencowork_runtime::default_config_home(),
+                &cwd,
+            );
+            if relative.components().any(|part| !matches!(part, std::path::Component::Normal(name)
+                if !name.to_string_lossy().starts_with('.') && !name.to_string_lossy().contains(':')))
+                || relative.extension().is_none_or(|ext| ext != "md")
+            {
+                return Err(ToolError::new("Invalid memory path"));
+            }
+            let file = root.join(relative);
+            opencowork_runtime::check_write_root(&root, &file).map_err(ToolError::new)?;
+            let content = std::fs::read_to_string(&file)
+                .map_err(|error| ToolError::new(error.to_string()))?;
+            Ok(content.chars().take(5000).collect())
+        }
+        "search_materials" => {
+            let query = input["query"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| ToolError::new("query must be nonempty"))?;
+            let cwd = std::env::current_dir().map_err(|error| ToolError::new(error.to_string()))?;
+            let store = materials::Store::new(&opencowork_runtime::default_config_home(), &cwd);
+            let filters = serde_json::from_value(input.clone())
+                .map_err(|error| ToolError::new(error.to_string()))?;
+            let hits = store
+                .search_filtered(query, &filters, 5)
+                .map_err(ToolError::new)?;
+            serde_json::to_string(&hits).map_err(|error| ToolError::new(error.to_string()))
+        }
         "Process" => process_sessions::execute(input),
         "Subagents" => subagents::execute(input),
         "Computer" => computer::execute(&mut registry.computer, input),
@@ -927,7 +990,7 @@ fn run_bash(input: &Value) -> Result<String, ToolError> {
     if !(100..=600_000).contains(&timeout_ms) {
         return Err(ToolError::new("timeoutMs must be between 100 and 600000"));
     }
-    process::run_shell(command, std::time::Duration::from_millis(timeout_ms))
+    process::run_logged_shell(command, std::time::Duration::from_millis(timeout_ms))
         .map(|output| output.to_string())
         .map_err(|error| ToolError::new(error.to_string()))
 }

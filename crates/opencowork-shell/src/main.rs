@@ -4,6 +4,9 @@ mod background_memory;
 mod chat;
 mod history_search;
 mod learning;
+mod materials;
+mod memory;
+mod memory_queue;
 mod provider_diagnostics;
 mod review;
 mod schedules;
@@ -11,6 +14,7 @@ mod session_actions;
 mod setup;
 mod subagents;
 mod team_sync;
+mod wiki;
 mod workflows;
 mod workspace;
 mod workspace_manager;
@@ -31,9 +35,10 @@ use opencowork_app::{AppEvent, AppRuntime};
 use opencowork_commands::{handle_command, specs as slash_specs, SlashCommand};
 use opencowork_mcp::{McpAuthConfig, McpTransport};
 use opencowork_runtime::{
-    default_config_home, project_memory_entrypoint, project_memory_root,
-    project_session_memory_path, project_team_memory_entrypoint, project_team_memory_root,
-    ConfigLoader, ConversationMessage, MessageRole, Session, SessionMemoryState, SessionStore,
+    default_config_home, personal_memory_entrypoint, project_memory_entrypoint,
+    project_memory_root, project_session_memory_path, project_team_memory_entrypoint,
+    project_team_memory_root, ConfigLoader, ConversationMessage, MessageRole, Session,
+    SessionMemoryState, SessionStore,
 };
 use opencowork_skills::{SkillCatalog, SkillExecutionContext, SkillOrigin, SkillSummary};
 use serde::{Deserialize, Serialize};
@@ -79,6 +84,7 @@ struct BootstrapResponse {
 #[serde(rename_all = "camelCase")]
 struct MemoryOverviewQuery {
     session_id: Option<String>,
+    q: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,6 +130,10 @@ struct MemoryDocumentView {
     bytes: Option<u64>,
     updated_at_unix_ms: Option<u128>,
     active_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_material: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +159,7 @@ struct MemoryDocumentSaveRequest {
     relative_path: String,
     session_id: Option<String>,
     content: String,
+    expected_revision: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,6 +167,7 @@ struct MemoryDocumentSaveRequest {
 struct MemoryDocumentContentView {
     document: MemoryDocumentView,
     content: String,
+    revision: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -330,6 +342,8 @@ struct SlashExecuteRequest {
 struct SlashExecuteResponse {
     title: String,
     output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory: Option<MemoryDocumentView>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -477,7 +491,7 @@ async fn main() -> anyhow::Result<()> {
             .map_err(anyhow::Error::msg);
     }
     if env::args().nth(1).as_deref() == Some("--memory-worker") {
-        return tokio::task::spawn_blocking(background_memory::worker)
+        return tokio::task::spawn_blocking(memory_queue::worker)
             .await?
             .map_err(anyhow::Error::msg);
     }
@@ -490,6 +504,12 @@ async fn main() -> anyhow::Result<()> {
     let config_home = default_config_home();
     let assistant = assistant::Assistant::new(&config_home, &cwd);
     chat::recover(&config_home);
+    memory_queue::start(config_home.clone());
+    let log_home = config_home.clone();
+    let log_workspace = cwd.clone();
+    tokio::task::spawn_blocking(move || {
+        opencowork_tools::materials::Store::recover_logs(&log_home, &log_workspace)
+    });
     let acp = AcpCoordinator::new(cwd.clone(), config_home.clone());
     acp.spawn_background_worker();
     let port = env::var("OPENCOWORK_SHELL_PORT")
@@ -513,6 +533,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(index))
         .route("/app.css", get(app_css))
         .route("/app.js", get(app_js))
+        .route(
+            "/memory-library.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../static/memory-library.mjs"),
+                )
+            }),
+        )
         .route(
             "/markdown.mjs",
             get(|| async {
@@ -590,7 +619,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/references/preview", post(workspace::preview))
         .route("/api/task-plan/:id", get(workspace::plan))
         .route("/api/context-diagnostics/:id", get(workspace::diagnostics))
-        .route("/api/background-memory", get(background_memory::status))
+        .route("/api/background-memory", get(memory_queue::status))
+        .route("/api/background-memory/retry", post(memory_queue::retry))
+        .route(
+            "/api/memory/inbox",
+            get(memory_queue::inbox).post(memory_queue::review),
+        )
+        .route("/api/memory/versions", post(memory::versions))
+        .route("/api/memory/wiki", post(wiki::create))
         .route(
             "/api/memory-provenance",
             get(background_memory::provenance).post(background_memory::resolve_conflict),
@@ -778,7 +814,27 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/memory", get(get_memory_overview))
         .route("/api/memory/read", post(read_memory_document))
         .route("/api/memory/save", post(save_memory_document))
+        .route("/api/memory/remember", post(memory::remember))
         .route("/api/memory/delete", post(delete_memory_document))
+        .route(
+            "/api/materials",
+            get(materials::list).post(materials::import).layer(
+                axum::extract::DefaultBodyLimit::max(opencowork_tools::materials::MAX_BYTES),
+            ),
+        )
+        .route("/api/materials/rebuild", post(materials::rebuild))
+        .route(
+            "/api/materials/retention",
+            get(materials::get_retention).post(materials::set_retention),
+        )
+        .route("/api/materials/search", get(materials::search))
+        .route("/api/materials/:id/original", get(materials::original))
+        .route("/api/materials/:id/excerpt/:seq", get(materials::excerpt))
+        .route("/api/materials/:id/dependents", get(materials::dependents))
+        .route(
+            "/api/materials/:id",
+            axum::routing::delete(materials::remove),
+        )
         .route("/api/skills", get(list_skills).post(save_skill))
         .route("/api/skills/:slug", get(get_skill).delete(delete_skill))
         .route("/api/mcp", get(list_mcp).post(save_mcp))
@@ -957,6 +1013,11 @@ async fn list_slash_specs() -> Json<Vec<SlashCommandSpecView>> {
                 summary: spec.summary.to_string(),
                 argument_hint: spec.argument_hint.map(ToOwned::to_owned),
             })
+            .chain(std::iter::once(SlashCommandSpecView {
+                name: "remember".into(),
+                summary: "Save a memory in the current workspace or pin a rule".into(),
+                argument_hint: Some("[--pin|--personal] <text>".into()),
+            }))
             .collect(),
     )
 }
@@ -995,6 +1056,23 @@ async fn run_slash_command(
     Json(payload): Json<SlashExecuteRequest>,
 ) -> Result<Json<SlashExecuteResponse>, ApiError> {
     let input = payload.input.trim().to_string();
+    if let Some(request) = memory::parse_command(&input, payload.session_id.clone()) {
+        return tokio::task::spawn_blocking(move || {
+            let saved = memory::save(&state, request)?;
+            let usage = match (saved.document.scope.as_str(), saved.document.kind.as_str()) {
+                ("personal", _) => "个人 · 每轮加载 / Personal · Loaded each turn",
+                (_, "entrypoint") => "项目 · 每轮加载 / Project · Loaded each turn",
+                _ => "项目 · 按需召回 / Project · Recalled when relevant",
+            };
+            Ok(Json(SlashExecuteResponse {
+                title: "/remember".into(),
+                output: format!("{usage}\n\n{}", saved.document.path),
+                memory: Some(saved.document),
+            }))
+        })
+        .await
+        .map_err(internal_error)?;
+    }
     let Some(command) = SlashCommand::parse(&input) else {
         return Err(ApiError::bad_request("slash input must start with `/`"));
     };
@@ -1012,6 +1090,7 @@ async fn run_slash_command(
         return Ok(Json(SlashExecuteResponse {
             title: "/permissions".into(),
             output: format!("Permission mode saved: {}", saved.value),
+            memory: None,
         }));
     }
     if command == SlashCommand::Compact {
@@ -1052,6 +1131,7 @@ async fn run_slash_command(
             }
             Ok(Json(SlashExecuteResponse {
                 title: "/compact".into(),
+                memory: None,
                 output: if result.removed_message_count == 0 {
                     format!("无需压缩：当前没有可归档的较早消息。保留最近 6 条消息及相关工具调用，历史未修改。\n\nNo compaction needed: keeping the latest 6 messages and their tool calls. History unchanged.\n当前消息数 / Messages: {}", session.messages.len())
                 } else {
@@ -1090,7 +1170,11 @@ async fn run_slash_command(
                     opencowork_commands::render_help()
                 )
             });
-        Ok::<_, String>(SlashExecuteResponse { title, output })
+        Ok::<_, String>(SlashExecuteResponse {
+            title,
+            output,
+            memory: None,
+        })
     })
     .await
     .map_err(internal_error)?
@@ -1534,10 +1618,18 @@ async fn get_memory_overview(
     State(state): State<ShellState>,
     Query(query): Query<MemoryOverviewQuery>,
 ) -> Result<Json<MemoryOverviewResponse>, ApiError> {
-    Ok(Json(build_memory_overview(
-        &state,
-        query.session_id.as_deref(),
-    )?))
+    tokio::task::spawn_blocking(move || {
+        let mut overview = build_memory_overview(&state, query.session_id.as_deref())?;
+        if let Some(q) = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            let tokens = q.to_lowercase();
+            overview
+                .documents
+                .retain(|document| memory::matches(document, &tokens));
+        }
+        Ok(Json(overview))
+    })
+    .await
+    .map_err(internal_error)?
 }
 
 async fn read_memory_document(
@@ -1551,18 +1643,21 @@ async fn read_memory_document(
         payload.session_id.as_deref(),
     )?;
     let path = PathBuf::from(&document.path);
-    let content = if path.exists() {
-        fs::read_to_string(&path).map_err(internal_error)?
-    } else {
-        default_memory_document_content(&document)
-    };
-    Ok(Json(MemoryDocumentContentView { document, content }))
+    let current = memory::current_text(&path)?;
+    let revision = memory::revision(current.as_deref());
+    let content = current.unwrap_or_else(|| default_memory_document_content(&document));
+    Ok(Json(MemoryDocumentContentView {
+        document,
+        content,
+        revision,
+    }))
 }
 
 async fn save_memory_document(
     State(state): State<ShellState>,
     Json(payload): Json<MemoryDocumentSaveRequest>,
 ) -> Result<Json<MemoryDocumentContentView>, ApiError> {
+    let _lease = memory::edit_lease(&state, &payload.scope.trim().to_ascii_lowercase())?;
     let document = resolve_memory_document_view(
         &state,
         payload.scope.as_str(),
@@ -1570,11 +1665,36 @@ async fn save_memory_document(
         payload.session_id.as_deref(),
     )?;
     let path = PathBuf::from(&document.path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(internal_error)?;
+    let current = memory::current_text(&path)?;
+    if payload
+        .expected_revision
+        .as_ref()
+        .is_some_and(|value| *value != memory::revision(current.as_deref()))
+    {
+        return Err(ApiError {
+            status: StatusCode::CONFLICT,
+            message: "记忆已在别处更改，请保留你的修改并重新载入原文。 Memory changed since opening; reload before saving.".into(),
+        });
     }
     let content = payload.content.replace("\r\n", "\n");
-    fs::write(&path, &content).map_err(internal_error)?;
+    if matches!(document.scope.as_str(), "personal" | "project")
+        && document.kind == "entrypoint"
+        && !content.trim().is_empty()
+        && !opencowork_runtime::fixed_memory_fits(
+            &content,
+            load_config(&state)?.context().max_instruction_tokens(),
+            document.scope == "personal",
+        )
+    {
+        return Err(ApiError::bad_request(
+            "首页超过加载预算，请精简内容。 Fixed memory exceeds its loading budget.",
+        ));
+    }
+    if current.as_deref() != Some(content.as_str()) {
+        memory::archive(&state, &document, current.as_deref())?;
+        opencowork_runtime::write_file_atomic(&path, content.as_bytes()).map_err(internal_error)?;
+        memory::sync_project_pin(&state, &document, Some(&content))?;
+    }
     sync_session_memory_if_needed(&state, &document, Some(content.clone()))?;
     let refreshed = resolve_memory_document_view(
         &state,
@@ -1584,6 +1704,7 @@ async fn save_memory_document(
     )?;
     Ok(Json(MemoryDocumentContentView {
         document: refreshed,
+        revision: memory::revision(Some(&content)),
         content,
     }))
 }
@@ -1592,6 +1713,7 @@ async fn delete_memory_document(
     State(state): State<ShellState>,
     Json(payload): Json<MemoryDocumentRequest>,
 ) -> Result<Json<MemoryOverviewResponse>, ApiError> {
+    let _lease = memory::edit_lease(&state, &payload.scope.trim().to_ascii_lowercase())?;
     let document = resolve_memory_document_view(
         &state,
         payload.scope.as_str(),
@@ -1605,7 +1727,9 @@ async fn delete_memory_document(
             document.relative_path
         )));
     }
+    memory::archive(&state, &document, memory::current_text(&path)?.as_deref())?;
     fs::remove_file(&path).map_err(internal_error)?;
+    memory::sync_project_pin(&state, &document, None)?;
     sync_session_memory_if_needed(&state, &document, None)?;
     Ok(Json(build_memory_overview(
         &state,
@@ -2190,6 +2314,15 @@ fn build_memory_overview(
 
     let mut documents = vec![
         memory_document_view(
+            "personal",
+            "entrypoint",
+            "Personal USER.md",
+            "User preferences loaded across workspaces.",
+            "USER.md",
+            personal_memory_entrypoint(&state.config_home),
+            false,
+        ),
+        memory_document_view(
             "project",
             "entrypoint",
             "Project MEMORY.md",
@@ -2277,7 +2410,25 @@ fn load_memory_session(
         return Ok(None);
     };
     let store = SessionStore::new(state.config_home.join("sessions"));
-    let session = store.load(session_id).map_err(internal_error)?;
+    workspace::validate_id(session_id)?;
+    let session = match store.load(session_id) {
+        Ok(session) => session,
+        Err(opencowork_runtime::SessionError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(internal_error(error)),
+    };
+    if session
+        .workspace
+        .as_deref()
+        .is_some_and(|cwd| !workspace_manager::same_directory(Path::new(cwd), &state.cwd))
+    {
+        return Err(ApiError::bad_request(
+            "请先切换到会话所属工作区。 This session belongs to a different workspace.",
+        ));
+    }
     Ok(Some(session))
 }
 
@@ -2318,6 +2469,10 @@ fn collect_memory_documents(
 ) -> Result<(), ApiError> {
     for entry in fs::read_dir(current).map_err(internal_error)? {
         let entry = entry.map_err(internal_error)?;
+        let file_type = entry.file_type().map_err(internal_error)?;
+        if entry.file_name().to_string_lossy().starts_with('.') || file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let relative = path
             .strip_prefix(root)
@@ -2328,7 +2483,7 @@ fn collect_memory_documents(
                 continue;
             }
         }
-        if path.is_dir() {
+        if file_type.is_dir() {
             collect_memory_documents(
                 scope,
                 kind,
@@ -2384,10 +2539,17 @@ fn memory_document_view(
     active_session: bool,
 ) -> MemoryDocumentView {
     let (bytes, updated_at_unix_ms) = file_metadata_summary(&path);
+    let metadata = if kind == "note"
+        && (relative_path.starts_with("wiki/") || relative_path.starts_with("notes/"))
+    {
+        memory::note_metadata(&path)
+    } else {
+        memory::NoteMetadata::default()
+    };
     MemoryDocumentView {
         scope: scope.to_string(),
         kind: kind.to_string(),
-        title: title.to_string(),
+        title: metadata.title.unwrap_or_else(|| title.to_string()),
         description: description.to_string(),
         relative_path: relative_path.to_string(),
         path: path.display().to_string(),
@@ -2396,6 +2558,8 @@ fn memory_document_view(
         bytes,
         updated_at_unix_ms,
         active_session,
+        source_session: metadata.session,
+        source_material: metadata.material,
     }
 }
 
@@ -2408,9 +2572,23 @@ fn resolve_memory_document_view(
     let normalized_scope = scope.trim().to_ascii_lowercase();
     let normalized_relative = normalize_memory_relative_path(relative_path)?;
     match normalized_scope.as_str() {
+        "personal" if normalized_relative == "USER.md" => {
+            let path = personal_memory_entrypoint(&state.config_home);
+            memory::validate_path(&state.config_home.join("memory"), &path)?;
+            Ok(memory_document_view(
+                "personal",
+                "entrypoint",
+                "Personal USER.md",
+                "User preferences loaded across workspaces.",
+                "USER.md",
+                path,
+                false,
+            ))
+        }
         "project" => {
-            let path =
-                project_memory_root(&state.config_home, &state.cwd).join(&normalized_relative);
+            let root = project_memory_root(&state.config_home, &state.cwd);
+            let path = root.join(&normalized_relative);
+            memory::validate_path(&root, &path)?;
             let kind = if normalized_relative.eq_ignore_ascii_case("MEMORY.md") {
                 "entrypoint"
             } else {
@@ -2488,7 +2666,12 @@ fn normalize_memory_relative_path(value: &str) -> Result<String, ApiError> {
     let mut parts = Vec::new();
     for component in path.components() {
         match component {
-            std::path::Component::Normal(value) => parts.push(value.to_string_lossy().to_string()),
+            std::path::Component::Normal(value)
+                if !value.to_string_lossy().starts_with('.')
+                    && !value.to_string_lossy().contains(':') =>
+            {
+                parts.push(value.to_string_lossy().to_string())
+            }
             std::path::Component::CurDir => {}
             _ => {
                 return Err(ApiError::bad_request(
@@ -2518,6 +2701,7 @@ fn file_metadata_summary(path: &Path) -> (Option<u64>, Option<u128>) {
 
 fn default_memory_document_content(document: &MemoryDocumentView) -> String {
     match (document.scope.as_str(), document.kind.as_str()) {
+        ("personal", "entrypoint") => "# Personal memory\n\n".to_string(),
         ("project", "entrypoint") => {
             "# Project memory\n\n- Capture durable workspace constraints, decisions, and warnings here.\n".to_string()
         }
