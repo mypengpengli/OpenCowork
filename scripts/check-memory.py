@@ -49,9 +49,15 @@ def docx_fixture(days):
     return buffer.getvalue()
 
 
-def run(executable):
+BENCHMARK_CASES = {
+    "蓝帽校验": "使用偏振锁", "红旗校验": "使用脉冲阀", "绿灯校验": "使用热计",
+}
+
+
+def run(executable, baseline=None):
     received = []
     attempts = []
+    scenario = {}
 
     class Model(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -62,7 +68,55 @@ def run(executable):
             received.append(request)
             messages = request["messages"]
             user = next((item["content"] for item in reversed(messages) if item["role"] == "user"), "")
+            phase = next((str(item.get("content")).split("Phase: ", 1)[1].split(".", 1)[0] for item in messages
+                          if item["role"] == "system" and "You are organizing durable project memory. Phase: " in str(item.get("content"))), None)
+            if isinstance(user, str) and user.startswith("记忆评测 ") and request.get("stream"):
+                _, operation, label = user.split(maxsplit=2)
+                system = " ".join(str(item.get("content")) for item in messages if item["role"] == "system")
+                if operation == "保存" and any(tool["function"]["name"] == "memory" for tool in request.get("tools", [])) and not any(row["role"] == "tool" for row in messages):
+                    index = list(BENCHMARK_CASES).index(label)
+                    call = {"command": "create", "path": f"notes/benchmark-{index}.md", "title": label,
+                            "content": f"{label}约定：{BENCHMARK_CASES[label]}。"}
+                    return self.respond_stream(request, {"tool_calls": [{"index": 0, "id": "benchmark-write", "type": "function",
+                        "function": {"name": "memory", "arguments": json.dumps(call, ensure_ascii=False)}}]}, "tool_calls")
+                result = BENCHMARK_CASES[label] if operation == "查找" and BENCHMARK_CASES[label] in system else "未知"
+                return self.respond_stream(request, {"content": result}, "stop")
+            if phase:
+                tools = {entry["function"]["name"] for entry in request["tools"]}
+                assert tools == {"memory", "search_sessions", "read_session_slice", "search_materials"}, tools
+                changes = {}
+                if phase == "verify":
+                    if not any(item["role"] == "tool" for item in messages):
+                        changes = {"tool_calls": [{"index": 0, "id": "dream-evidence", "type": "function",
+                            "function": {"name": "read_session_slice", "arguments": json.dumps({"sessionId": scenario["evidence"], "start": 0, "count": 2})}}]}
+                    else:
+                        proof = next(item["content"] for item in messages if item["role"] == "tool")
+                        assert scenario["quote"] in proof, proof
+                        changes = {"corrections": [{"path": "notes/fixture-claim.md", "status": "refuted",
+                            "content": scenario["quote"], "evidence": [{"sessionId": scenario["evidence"], "messageIndex": 0, "quote": scenario["quote"]}]},
+                            {"path": "notes/fixture-unrelated.md", "status": "verified", "evidence": [
+                                {"sessionId": scenario["evidence"], "messageIndex": 0, "quote": "Unstated proof"}]}]}
+                elif phase == "merge":
+                    changes = {"merges": [{"target": "notes/fixture-claim.md", "duplicates": ["notes/fixture-duplicate.md"]}]}
+                elif phase == "wiki":
+                    changes = {"topics": [{"path": "wiki/warranty.md", "title": "保修", "summary": "保修期限见客户原话。",
+                                              "points": [{"source": "notes/fixture-claim.md", "text": "保修期限"}]}]}
+                elif phase == "index":
+                    changes = {"promote": ["notes/fixture-claim.md"]}
+                elif phase == "patterns":
+                    changes = {"patterns": [{"title": "保修待核对流程", "fact": "遇保修期限差异，核对确认原文。", "trap": "旧约定可能失效。",
+                        "evidence": [{"sessionId": scenario["evidence"], "messageIndex": 0, "quote": scenario["quote"]},
+                                     {"sessionId": scenario["secondEvidence"], "messageIndex": 0, "quote": scenario["secondQuote"]}]}]}
+                elif phase == "goals":
+                    changes = {"reflection": "The warranty topic was recalled.", "goals": "# 记忆目标\n\n优先整理客户确认的项目承诺。"}
+                content = changes if "tool_calls" in changes else {"content": json.dumps(changes, ensure_ascii=False)}
+                return self.respond_stream(request, content, "tool_calls" if "tool_calls" in changes else "stop")
             if not request.get("stream"):
+                try:
+                    user = json.loads(user).get("user", user)
+                except (TypeError, ValueError, AttributeError):
+                    pass
+                automatic = isinstance(user, str) and user.startswith("自动记忆样例")
                 durable = isinstance(user, str) and user.startswith("尾款约定")
                 if "恢复样例" in str(user):
                     time.sleep(2)
@@ -72,6 +126,8 @@ def run(executable):
                         self.send_error(500, "Fixture temporary failure")
                         return
                 notes = [{"title": "审查尾款", "fact": user, "evidence": user}] if durable else []
+                if automatic:
+                    notes = [{"title": "自动规则", "fact": user, "evidence": user}]
                 notes.append({"title": "Phantom", "fact": "Unfounded", "evidence": "不存在的证据"})
                 body = json.dumps({"choices": [{"message": {"content": json.dumps({"notes": notes}, ensure_ascii=False)}}]}).encode()
                 mime = "application/json"
@@ -100,6 +156,25 @@ def run(executable):
                     content = {"tool_calls": [{"index": 0, "id": "fixture-search", "type": "function",
                         "function": {"name": "search_materials", "arguments": json.dumps({"query": "尾款"})}}]}
                     finish = "tool_calls"
+                if isinstance(user, str) and user.startswith("试验记忆工具 ") and not any(m["role"] == "tool" for m in messages):
+                    arguments = json.loads(user.removeprefix("试验记忆工具 "))
+                    if not isinstance(arguments, list):
+                        arguments = [arguments]
+                    content = {"tool_calls": [{"index": index, "id": f"fixture-memory-{index}", "type": "function",
+                        "function": {"name": "memory", "arguments": json.dumps(argument, ensure_ascii=False)}} for index, argument in enumerate(arguments)]}
+                    finish = "tool_calls"
+                if isinstance(user, str) and user.startswith("独立问题 "):
+                    context = " ".join(str(item["content"]) for item in messages if item["role"] == "system")
+                    answer = "九天" if "保修期限为九天" in context else "未知"
+                    content = {"content": answer}
+                if isinstance(user, str) and user.startswith("资料组合评测 "):
+                    context = " ".join(str(item["content"]) for item in messages if item["role"] == "system")
+                    found = []
+                    if "Related Wiki" in context and "保修期限见客户原话" in context:
+                        found.append("Wiki命中")
+                    if "Local search result" in context and "Final payment after inspection" in context:
+                        found.append("资料命中")
+                    content = {"content": " ".join(found) or "未知"}
                 if isinstance(user, str) and user.startswith("打开主题页 ") and not any(m["role"] == "tool" for m in messages):
                     content = {"tool_calls": [{"index": 0, "id": "fixture-wiki", "type": "function",
                         "function": {"name": "open_memory_page", "arguments": json.dumps({"relativePath": user.split(" ", 1)[1]})}}]}
@@ -117,15 +192,30 @@ def run(executable):
             self.end_headers()
             self.wfile.write(body)
 
+        def respond_stream(self, request, content, finish):
+            if request.get("stream"):
+                event = {"choices": [{"index": 0, "delta": content, "finish_reason": finish}]}
+                body = f"data: {json.dumps(event, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode()
+                mime = "text/event-stream"
+            else:
+                body = json.dumps({"choices": [{"message": content, "finish_reason": finish}]}).encode()
+                mime = "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as provider:
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         try:
-            verify_memory(executable, provider.server_port, received)
+            verify_memory(executable, provider.server_port, received, scenario)
+            run_learning_benchmark(executable, baseline, provider.server_port)
         finally:
             provider.shutdown()
 
 
-def verify_memory(executable, provider_port, received):
+def verify_memory(executable, provider_port, received, scenario):
     with tempfile.TemporaryDirectory(prefix="cowork-memory-") as temporary:
         root = Path(temporary)
         config, main, other = (root / name for name in ("data", "main", "AS"))
@@ -133,6 +223,7 @@ def verify_memory(executable, provider_port, received):
         settings = {
             "model": "memory-fixture",
             "permissionMode": "danger-full-access",
+            "memory": {"policy": "conservative", "dreaming": {"enabled": False}},
             "provider": {
                 "name": "Memory fixture",
                 "apiKeyEnv": "OPENCOWORK_MEMORY_TEST_KEY",
@@ -407,11 +498,210 @@ def verify_memory(executable, provider_port, received):
             recovered = wait_for("/api/memory/inbox", lambda rows: bool(rows))[0]
             assert recovered["evidence"] == "尾款约定：恢复样例。"
             api("/api/memory/inbox", {"id": recovered["id"], "action": "dismiss"})
+            verify_dream_workflow(api, prompt, wait_for, first, second, memory_root, scenario)
         finally:
             process.terminate()
             process.wait(timeout=10)
 
 
+def verify_dream_workflow(api, prompt, wait_for, main, other, root, scenario):
+    def tool(**arguments):
+        return prompt(main, "试验记忆工具 " + json.dumps(arguments, ensure_ascii=False))
+
+    def md(relative):
+        return (root / relative).read_text(encoding="utf-8")
+
+    def save_settings(policy):
+        api("/api/memory/preferences", {
+            "policy": policy, "guidedPrompt": None, "dreaming": {"enabled": False},
+        }, workspace=main, expected=204)
+
+    save_settings("autonomous")
+    initial = api("/api/memory/dream", workspace=main)
+    assert initial["policy"] == "autonomous"
+    first_fact = "自动记忆样例：验证服务使用端口 8200。"
+    prompt(main, first_fact)
+    first_result = wait_for("/api/memory?" + urlencode({"q": "自动规则"}), lambda result: any(row["relativePath"].startswith("notes/background-") for row in result["documents"]), main)
+    relative = next(row["relativePath"] for row in first_result["documents"] if row["relativePath"].startswith("notes/background-"))
+    assert first_fact in md(relative)
+    second_fact = "自动记忆样例：验证服务现在使用端口 8300。"
+    prompt(main, second_fact)
+    wait_for("/api/background-memory", lambda result: not result["pending"] and result["state"] == "completed", main)
+    assert second_fact in md(relative)
+    for name, body in [("claim", "保修期限是三天。"), ("duplicate", "客户确认，保修期限为九天。"), ("unrelated", "测试需保留设备序号。")]:
+        tool(command="create", path=f"notes/fixture-{name}.md", title=f"保修 {name}", content=body)
+    wrong = md("notes/fixture-claim.md")
+    assert "source: agent" in wrong and "status: unverified" in wrong
+    _, recalled = prompt(main, "保修期限是多少？")
+    assert "未核实" in recalled
+    assert ".access.jsonl" in {item.name for item in root.iterdir()}
+    _, denied = tool(command="view", path=".history")
+    assert "Invalid project memory path" in denied
+    _, denied = tool(command="view", path="../other/MEMORY.md")
+    assert "Invalid project memory path" in denied
+    _, not_shared = prompt(other, "保修期限是多少？")
+    assert "保修期限是三天。" not in not_shared
+
+    scenario["quote"] = "客户确认，保修期限为九天。"
+    evidence, _ = prompt(main, scenario["quote"])
+    scenario["evidence"] = evidence["sessionId"]
+    scenario["secondQuote"] = "维护者要求按客户最新确认的保修期限执行。"
+    evidence, _ = prompt(main, scenario["secondQuote"])
+    scenario["secondEvidence"] = evidence["sessionId"]
+    manual_home = md("MEMORY.md")
+    launched = api("/api/memory/dream", {}, workspace=main)
+    run_id = launched["id"]
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        organization = api("/api/memory/dream", workspace=main)
+        run = next(item for item in organization["runs"] if item["id"] == run_id)
+        if run["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert run["status"] == "completed", run
+    assert [step["step"] for step in run["steps"]] == ["verify", "merge", "wiki", "links", "index", "patterns", "goals"]
+    assert any(step["diffs"] for step in run["steps"])
+    patterns = list((root / "notes").glob("pattern-*.md"))
+    assert len(patterns) == 1 and "旧约定可能失效" in patterns[0].read_text(encoding="utf-8")
+    updated = md("notes/fixture-claim.md")
+    assert scenario["quote"] in updated and "status: verified" in updated and scenario["evidence"] in updated
+    assert "status: unverified" in md("notes/fixture-unrelated.md")
+    assert "alias_of: notes/fixture-claim.md" in md("notes/fixture-duplicate.md")
+    _, alias = tool(command="view", path="notes/fixture-duplicate.md")
+    assert scenario["quote"] in alias
+    assert "@memory/wiki/warranty.md" in md("wiki/index.md")
+    assert "@memory/notes/fixture-claim.md" in md("wiki/warranty.md")
+    assert "<!-- pinned:agent -->" in md("MEMORY.md")
+    assert all(line in md("MEMORY.md") for line in manual_home.splitlines())
+    assert len(md("MEMORY.md").splitlines()) <= 150 and len(md("MEMORY.md").encode()) <= 18 * 1024
+    goals = next(item for item in organization["pending"] if item["change"]["path"] == "DREAM.md")
+    assert "客户确认" in goals["after"] and "客户确认" not in md("DREAM.md")
+    api("/api/memory/changes", {"id": goals["change"]["id"], "action": "dismiss"}, workspace=main)
+
+    question = "独立问题 保修期限是多少？"
+    no_memory, without = prompt(other, question)
+    recalled, combined = prompt(main, question)
+    assert no_memory["sessionId"] != recalled["sessionId"]
+    assert "未知" in json.dumps(no_memory["session"], ensure_ascii=False)
+    assert "九天" in json.dumps(recalled["session"], ensure_ascii=False)
+    assert scenario["quote"] not in without and "Related Wiki" in combined
+
+    question = "资料组合评测 保修期限 Final payment after inspection"
+    combined, _ = prompt(main, question)
+    wiki_path = root / "wiki"
+    disabled_wiki = root / ".fixture-wiki"
+    wiki_path.rename(disabled_wiki)
+    try:
+        search_only, _ = prompt(main, question)
+    finally:
+        disabled_wiki.rename(wiki_path)
+    database = root.parent / "materials/index.sqlite"
+    disabled_database = database.with_suffix(".fixture-disabled")
+    database.rename(disabled_database)
+    try:
+        wiki_only, _ = prompt(main, question)
+    finally:
+        # Store::recall skips an absent index. Preserve the fixture in case that behavior changes.
+        os.replace(disabled_database, database)
+    for label, result, expected in [("search", search_only, 1), ("wiki", wiki_only, 1), ("combined", combined, 2)]:
+        answer = result["session"]["messages"][-1]["blocks"][-1]["text"]
+        score = sum(marker in answer for marker in ("Wiki命中", "资料命中"))
+        assert score == expected, (label, answer)
+        print(f"Fixture retrieval {label}: {score}/2 sources, {result['estimatedPromptTokens']} estimated prompt tokens")
+    note_count = len(list(root.rglob("*.md")))
+    wiki_bytes = sum(path.stat().st_size for path in (root / "wiki").rglob("*.md"))
+    raw_bytes = sum(path.stat().st_size for path in (root.parent / "materials/objects").iterdir() if path.is_file())
+    print(f"Fixture size: {note_count} Markdown files including history, {len(md('MEMORY.md').encode())} index bytes, "
+          f"{wiki_bytes} Wiki bytes, {raw_bytes} raw document bytes, ratio {wiki_bytes / max(raw_bytes, 1):.2f}")
+
+    # An intervening manual revision is preserved during a bulk rollback.
+    target = {"scope": "project", "relativePath": "notes/fixture-claim.md"}
+    prior = api("/api/memory/read", target, workspace=main)
+    api("/api/memory/save", dict(target, expectedRevision=prior["revision"], content=updated + "\n人工补充，保留此版本。\n"), workspace=main)
+    rollback = api("/api/memory/changes", {"id": run_id, "action": "rollback"}, workspace=main)
+    assert "notes/fixture-claim.md" in rollback["skipped"], rollback
+    assert "wiki/warranty.md" in rollback["undone"] and not (root / "wiki/warranty.md").exists()
+    assert "人工补充" in md("notes/fixture-claim.md")
+    assert "edited_by: user" in md("notes/fixture-claim.md")
+    assert md("MEMORY.md") == manual_home
+    save_settings("conservative")
+    tool(command="create", path="notes/needs-confirmation.md", content="This memory needs confirmation.")
+    assert not (root / "notes/needs-confirmation.md").exists()
+    pending = api("/api/memory/dream", workspace=main)["pending"]
+    entry = next(item for item in pending if item["change"]["path"] == "notes/needs-confirmation.md")
+    api("/api/memory/changes", {"id": entry["change"]["id"], "action": "approve"}, workspace=main)
+    assert "This memory needs confirmation" in md("notes/needs-confirmation.md")
+    command = api("/api/slash", {"input": "/dream"}, workspace=main)
+    second_id = command["output"].split()[-1]
+    assert second_id != run_id
+    wait_for("/api/memory/dream", lambda info: any(item["id"] == second_id and item["status"] == "completed" for item in info["runs"]), main)
+    assert "人工补充" in md("notes/fixture-claim.md")
+
+
+def run_learning_benchmark(executable, baseline, provider_port):
+    cases = [("no memory", executable, False), ("revised", executable, True)]
+    if baseline:
+        cases.insert(1, ("baseline", baseline, True))
+    for name, binary, seed in cases:
+        with tempfile.TemporaryDirectory(prefix="oc-mem-eval-") as temporary:
+            root = Path(temporary)
+            project, data = root / "project", root / "data"
+            data.mkdir()
+            (project / ".opencowork").mkdir(parents=True)
+            (project / ".opencowork/settings.json").write_text(json.dumps({"model": "memory-fixture",
+                "permissionMode": "workspace-write", "memory": {"dreaming": {"enabled": False}},
+                "provider": {"name": "Memory fixture", "apiKeyEnv": "OPENCOWORK_MEMORY_TEST_KEY",
+                    "baseUrl": f"http://127.0.0.1:{provider_port}/v1", "maxRetries": 0}}), encoding="utf-8")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            env = {key: value for key, value in os.environ.items() if not key.startswith("OPENCOWORK_")}
+            env.update(OPENCOWORK_CONFIG_HOME=str(data), OPENCOWORK_SHELL_PORT=str(port),
+                       OPENCOWORK_MEMORY_TEST_KEY="fixture-only", NO_PROXY="localhost,127.0.0.1")
+            def exchange(text=None):
+                with_error = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                try:
+                    if text is None:
+                        with_error.request("GET", "/api/health")
+                    else:
+                        with_error.request("POST", "/api/chat", json.dumps({"input": text}), {"Content-Type": "application/json"})
+                    response = with_error.getresponse()
+                    payload = response.read()
+                    assert response.status == (204 if text is None else 200), (response.status, payload)
+                    if text is not None:
+                        return next(event["response"] for line in payload.splitlines() if (event := json.loads(line))["type"] == "complete")
+                finally:
+                    with_error.close()
+            process = subprocess.Popen([binary], cwd=project, env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                for _ in range(120):
+                    try:
+                        exchange()
+                        break
+                    except OSError:
+                        assert process.poll() is None
+                        time.sleep(0.1)
+                else:
+                    raise AssertionError("Benchmark shell did not start")
+                seen, scores, prompt_sizes = set(), [], []
+                for label, fact in BENCHMARK_CASES.items():
+                    if seed:
+                        learned = exchange(f"记忆评测 保存 {label}")
+                        seen.add(learned["sessionId"])
+                    answered = exchange(f"记忆评测 查找 {label}")
+                    assert answered["sessionId"] not in seen
+                    seen.add(answered["sessionId"])
+                    scores.append(fact in answered["session"]["messages"][-1]["blocks"][-1]["text"])
+                    prompt_sizes.append(answered["estimatedPromptTokens"])
+                score = sum(scores)
+                assert score == (len(BENCHMARK_CASES) if name == "revised" else 0), (name, scores)
+                print(f"Fixture learning {name}: {score}/{len(scores)}, estimated prompt tokens {prompt_sizes}")
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+
+
 if __name__ == "__main__":
-    run(str(Path(sys.argv[1]).resolve()))
+    run(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()) if len(sys.argv) > 2 else None)
     print("Verified memory recall, materials, real terminal logs, Wiki links, candidate review, retries, and historical revisions.")

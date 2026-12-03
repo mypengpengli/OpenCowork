@@ -1,3 +1,4 @@
+pub mod agent_memory;
 mod browser;
 mod computer;
 #[cfg(windows)]
@@ -118,6 +119,7 @@ pub struct GlobalToolRegistry {
     tool_search: ToolSearchSettings,
     browser: Option<browser::BrowserSession>,
     computer: Option<computer::ComputerHelper>,
+    memory: Option<agent_memory::Memory>,
 }
 
 struct LazyLspService {
@@ -139,6 +141,7 @@ impl GlobalToolRegistry {
             tool_search: ToolSearchSettings::default(),
             browser: None,
             computer: None,
+            memory: None,
         }
     }
 
@@ -197,12 +200,18 @@ impl GlobalToolRegistry {
             tool_search: ToolSearchSettings::default(),
             browser: None,
             computer: None,
+            memory: None,
         })
     }
 
     #[must_use]
     pub fn with_tool_search_settings(mut self, settings: ToolSearchSettings) -> Self {
         self.tool_search = settings;
+        self
+    }
+
+    pub fn with_memory(mut self, memory: agent_memory::Memory) -> Self {
+        self.memory = Some(memory);
         self
     }
 
@@ -554,6 +563,22 @@ pub fn lsp_servers_from_runtime(
 #[must_use]
 pub fn builtin_specs() -> Vec<ToolSpec> {
     vec![
+        ToolSpec {
+            name: "memory",
+            aliases: &[],
+            description: "Use durable project memory to learn across conversations. View a directory or Markdown file, search for a detail, or create, correct, supplement, or retire a note. Include how you learned it; use notes/ for observations and wiki/ for linked topics.",
+            input_schema: json!({"type":"object","properties":{
+                "command":{"enum":["view","create","str_replace","insert","delete","search"]},
+                "path":{"type":"string","description":"Path relative to project memory, for example MEMORY.md or notes/lesson.md"},
+                "query":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"},
+                "view_range":{"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2},
+                "old_str":{"type":"string"},"new_str":{"type":"string"},
+                "insert_line":{"type":"integer","minimum":0},"insert_text":{"type":"string"},
+                "expectedVersion":{"type":"string"}
+            },"required":["command"]}),
+            required_permission: PermissionMode::WorkspaceWrite,
+            exposure: ToolExposure::Core,
+        },
         ToolSpec {
             name: "search_materials",
             aliases: &[],
@@ -916,35 +941,40 @@ fn execute_builtin(
     input: &Value,
 ) -> Result<String, ToolError> {
     match name {
+        "memory" => registry
+            .memory
+            .as_ref()
+            .ok_or_else(|| ToolError::new("No project memory context"))?
+            .command(input, true)
+            .map_err(ToolError::new),
         "open_memory_page" => {
-            let relative = Path::new(required_string(input, "relativePath")?);
-            if !relative.starts_with("wiki") && !relative.starts_with("notes") {
+            let relative = required_string(input, "relativePath")?;
+            if !relative.starts_with("wiki/") && !relative.starts_with("notes/") {
                 return Err(ToolError::new("Choose a wiki/ or notes/ memory path"));
             }
-            let cwd = std::env::current_dir().map_err(|error| ToolError::new(error.to_string()))?;
-            let root = opencowork_runtime::project_memory_root(
-                &opencowork_runtime::default_config_home(),
-                &cwd,
-            );
-            if relative.components().any(|part| !matches!(part, std::path::Component::Normal(name)
-                if !name.to_string_lossy().starts_with('.') && !name.to_string_lossy().contains(':')))
-                || relative.extension().is_none_or(|ext| ext != "md")
-            {
-                return Err(ToolError::new("Invalid memory path"));
-            }
-            let file = root.join(relative);
-            opencowork_runtime::check_write_root(&root, &file).map_err(ToolError::new)?;
-            let content = std::fs::read_to_string(&file)
-                .map_err(|error| ToolError::new(error.to_string()))?;
-            Ok(content.chars().take(5000).collect())
+            registry
+                .memory
+                .as_ref()
+                .ok_or_else(|| ToolError::new("No project memory context"))?
+                .view(relative, &Value::Null)
+                .map_err(ToolError::new)
         }
         "search_materials" => {
             let query = input["query"]
                 .as_str()
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| ToolError::new("query must be nonempty"))?;
-            let cwd = std::env::current_dir().map_err(|error| ToolError::new(error.to_string()))?;
-            let store = materials::Store::new(&opencowork_runtime::default_config_home(), &cwd);
+            let fallback;
+            let memory = if let Some(memory) = &registry.memory {
+                memory
+            } else {
+                let cwd =
+                    std::env::current_dir().map_err(|error| ToolError::new(error.to_string()))?;
+                fallback =
+                    agent_memory::Memory::new(&opencowork_runtime::default_config_home(), &cwd);
+                &fallback
+            };
+            let store = materials::Store::new(&memory.home, &memory.cwd);
             let filters = serde_json::from_value(input.clone())
                 .map_err(|error| ToolError::new(error.to_string()))?;
             let hits = store

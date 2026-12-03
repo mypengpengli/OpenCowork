@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 opencowork-agents = { path = "../agents" }
 base64 = "0.22"
+chrono = "0.4"
 tungstenite.workspace = true
 glob.workspace = true
 lsp-types.workspace = true

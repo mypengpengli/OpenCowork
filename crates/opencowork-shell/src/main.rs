@@ -1,10 +1,12 @@
 mod acp;
 mod background_memory;
 mod chat;
+mod dreaming;
 mod history_search;
 mod learning;
 mod materials;
 mod memory;
+mod memory_evidence;
 mod memory_queue;
 mod provider_diagnostics;
 mod review;
@@ -471,11 +473,6 @@ async fn main() -> anyhow::Result<()> {
             .await?
             .map_err(anyhow::Error::msg);
     }
-    if env::args().nth(1).as_deref() == Some("--learning-worker") {
-        return tokio::task::spawn_blocking(learning::worker)
-            .await?
-            .map_err(anyhow::Error::msg);
-    }
     if env::args().nth(1).as_deref() == Some("--computer-capture") {
         return tokio::task::spawn_blocking(opencowork_tools::computer_capture_worker)
             .await?
@@ -483,6 +480,11 @@ async fn main() -> anyhow::Result<()> {
     }
     if env::args().nth(1).as_deref() == Some("--memory-worker") {
         return tokio::task::spawn_blocking(memory_queue::worker)
+            .await?
+            .map_err(anyhow::Error::msg);
+    }
+    if env::args().nth(1).as_deref() == Some("--dream-worker") {
+        return tokio::task::spawn_blocking(dreaming::worker)
             .await?
             .map_err(anyhow::Error::msg);
     }
@@ -620,6 +622,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/context-diagnostics/:id", get(workspace::diagnostics))
         .route("/api/background-memory", get(memory_queue::status))
         .route("/api/background-memory/retry", post(memory_queue::retry))
+        .route(
+            "/api/memory/dream",
+            get(dreaming::status).post(dreaming::launch),
+        )
+        .route("/api/memory/changes", post(dreaming::change))
+        .route("/api/memory/preferences", post(dreaming::preferences))
         .route(
             "/api/memory/inbox",
             get(memory_queue::inbox).post(memory_queue::review),
@@ -938,6 +946,11 @@ async fn list_slash_specs() -> Json<Vec<SlashCommandSpecView>> {
                 summary: "Save a memory in the current workspace or pin a rule".into(),
                 argument_hint: Some("[--pin|--personal] <text>".into()),
             }))
+            .chain(std::iter::once(SlashCommandSpecView {
+                name: "dream".into(),
+                summary: "Organize memories in the current workspace".into(),
+                argument_hint: None,
+            }))
             .collect(),
     )
 }
@@ -976,6 +989,20 @@ async fn run_slash_command(
     Json(payload): Json<SlashExecuteRequest>,
 ) -> Result<Json<SlashExecuteResponse>, ApiError> {
     let input = payload.input.trim().to_string();
+    if input == "/dream" {
+        return tokio::task::spawn_blocking(move || {
+            let id = dreaming::manual(&state)?;
+            Ok(Json(SlashExecuteResponse {
+                title: "/dream".into(),
+                output: format!(
+                    "记忆整理已开始。进度与结果可在设置 → 记忆 → 整理记录查看。\n\n{id}"
+                ),
+                memory: None,
+            }))
+        })
+        .await
+        .map_err(internal_error)?;
+    }
     if let Some(request) = memory::parse_command(&input, payload.session_id.clone()) {
         return tokio::task::spawn_blocking(move || {
             let saved = memory::save(&state, request)?;
@@ -1562,7 +1589,13 @@ async fn save_memory_document(
             message: "记忆已在别处更改，请保留你的修改并重新载入原文。 Memory changed since opening; reload before saving.".into(),
         });
     }
-    let content = payload.content.replace("\r\n", "\n");
+    let mut content = payload.content.replace("\r\n", "\n");
+    if document.scope == "project"
+        && document.kind == "note"
+        && current.as_deref() != Some(&content)
+    {
+        content = opencowork_tools::agent_memory::preserve_user_edit(content);
+    }
     if matches!(document.scope.as_str(), "personal" | "project")
         && document.kind == "entrypoint"
         && !content.trim().is_empty()

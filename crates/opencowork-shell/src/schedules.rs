@@ -2,7 +2,7 @@ use super::*;
 use chrono::{TimeZone, Timelike};
 use opencowork_runtime::{write_json_atomic, ExclusiveLease};
 use std::time::SystemTime;
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -17,7 +17,7 @@ fn read(path: &Path) -> Value {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null)
 }
-fn next(v: &Value, after: u64) -> Result<u64, String> {
+pub(super) fn next(v: &Value, after: u64) -> Result<u64, String> {
     if !v["intervalSeconds"].is_null()
         && v["intervalSeconds"]
             .as_u64()
@@ -186,6 +186,7 @@ pub(super) async fn change(
     Ok(Json(job))
 }
 pub(super) fn start(state: ShellState) {
+    super::dreaming::start(state.clone());
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {

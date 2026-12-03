@@ -40,14 +40,15 @@ pub use conversation::{
 pub use durable::{write_file_atomic, write_json_atomic, ExclusiveLease};
 pub use hooks::{HookOutcome, HookRunner};
 pub use memory::{
-    discover_personal_memory_source, discover_project_memory_source,
-    discover_relevant_memory_sources, discover_relevant_memory_sources_with_provider,
-    discover_team_memory_source, fixed_memory_fits, hydrate_current_session_memory,
-    load_current_session_memory_source, personal_memory_entrypoint, project_memory_entrypoint,
-    project_memory_root, project_session_memory_path, project_session_memory_state_path,
-    project_team_memory_entrypoint, project_team_memory_root, refresh_current_session_memory,
-    refresh_current_session_memory_with_provider, should_report_instruction_file,
-    touched_paths_from_message, touched_paths_from_session,
+    discover_adaptive_memory_sources, discover_personal_memory_source,
+    discover_project_memory_source, discover_relevant_memory_sources,
+    discover_relevant_memory_sources_with_provider, discover_team_memory_source, fixed_memory_fits,
+    hydrate_current_session_memory, load_current_session_memory_source, memory_access,
+    personal_memory_entrypoint, project_memory_entrypoint, project_memory_root,
+    project_session_memory_path, project_session_memory_state_path, project_team_memory_entrypoint,
+    project_team_memory_root, refresh_current_session_memory,
+    refresh_current_session_memory_with_provider, search_project_memory,
+    should_report_instruction_file, touched_paths_from_message, touched_paths_from_session,
 };
 pub use model_context::{
     calculate_context_thresholds, get_auto_compact_threshold, get_auto_tool_search_char_threshold,

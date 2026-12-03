@@ -10,7 +10,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -148,6 +148,7 @@ struct MemoryCandidate {
     description: Option<String>,
     memory_type: Option<String>,
     score: usize,
+    unverified: bool,
     modified_ms: u128,
 }
 
@@ -283,6 +284,7 @@ fn load_fixed_memory(
 }
 
 fn pinned_note_id(line: &str) -> Option<&str> {
+    let line = line.strip_suffix(" <!-- pinned:user -->").unwrap_or(line);
     let (_, suffix) = line.strip_prefix("- ")?.rsplit_once(" <!-- memory:")?;
     let id = suffix.strip_suffix(" -->")?;
     (!id.is_empty() && id.len() < 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
@@ -317,7 +319,14 @@ fn available_memory(metadata: &BTreeMap<String, String>) -> bool {
     if metadata.get("status").is_some_and(|status| {
         matches!(
             status.to_ascii_lowercase().as_str(),
-            "pending" | "superseded" | "withdrawn" | "expired" | "rejected"
+            "pending"
+                | "superseded"
+                | "withdrawn"
+                | "expired"
+                | "rejected"
+                | "refuted"
+                | "deleted"
+                | "outdated"
         )
     }) {
         return false;
@@ -737,7 +746,7 @@ pub fn discover_relevant_memory_sources(
         if remaining_chars == 0 {
             break;
         }
-        let content = render_relevant_memory_content(&candidate)?;
+        let content = render_recall(&memory_root, &candidate)?;
         let content = truncate_chars(
             &content,
             remaining_chars.min(MAX_MEMORY_BYTES.saturating_add(512)),
@@ -750,6 +759,11 @@ pub fn discover_relevant_memory_sources(
         });
     }
 
+    memory_access(
+        &memory_root,
+        "",
+        if selected.is_empty() { "miss" } else { "hit" },
+    );
     Ok(selected)
 }
 
@@ -761,6 +775,50 @@ pub fn discover_relevant_memory_sources_with_provider<P: ProviderClient>(
     max_instruction_tokens: usize,
     provider: &mut P,
     model: &str,
+) -> Result<Vec<InstructionSource>, std::io::Error> {
+    recall_with_provider(
+        cwd,
+        config_home,
+        session,
+        user_query,
+        max_instruction_tokens,
+        provider,
+        model,
+        0,
+    )
+}
+
+pub fn discover_adaptive_memory_sources<P: ProviderClient>(
+    cwd: &Path,
+    config_home: &Path,
+    session: &Session,
+    user_query: &str,
+    max_instruction_tokens: usize,
+    provider: &mut P,
+    model: &str,
+) -> Result<Vec<InstructionSource>, std::io::Error> {
+    recall_with_provider(
+        cwd,
+        config_home,
+        session,
+        Some(user_query),
+        max_instruction_tokens,
+        provider,
+        model,
+        20,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recall_with_provider<P: ProviderClient>(
+    cwd: &Path,
+    config_home: &Path,
+    session: &Session,
+    user_query: Option<&str>,
+    max_instruction_tokens: usize,
+    provider: &mut P,
+    model: &str,
+    threshold: usize,
 ) -> Result<Vec<InstructionSource>, std::io::Error> {
     let Some(user_query) = user_query
         .map(str::trim)
@@ -796,18 +854,35 @@ pub fn discover_relevant_memory_sources_with_provider<P: ProviderClient>(
     }
     candidates.truncate(MAX_MEMORY_FILES);
 
-    let selected_filenames =
-        select_memory_candidates_with_provider(provider, model, user_query, &candidates)
-            .unwrap_or_else(|_| {
-                candidates
-                    .iter()
-                    .filter(|candidate| candidate.score > 0)
-                    .take(MAX_RELEVANT_MEMORIES)
-                    .map(|candidate| candidate.filename.clone())
-                    .collect::<Vec<_>>()
-            });
+    let selected_filenames = if candidates
+        .iter()
+        .filter(|candidate| candidate.score > 0)
+        .count()
+        > threshold
+        || threshold == 0
+    {
+        select_memory_candidates_with_provider(provider, model, user_query, &candidates).ok()
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        candidates
+            .iter()
+            .filter(|candidate| candidate.score > 0)
+            .take(MAX_RELEVANT_MEMORIES)
+            .map(|candidate| candidate.relative_path.clone())
+            .collect::<Vec<_>>()
+    });
     let selected_set = selected_filenames.into_iter().collect::<BTreeSet<_>>();
-    candidates.retain(|candidate| selected_set.contains(&candidate.filename));
+    let mut filenames = BTreeMap::<String, usize>::new();
+    for candidate in &candidates {
+        *filenames.entry(candidate.filename.clone()).or_default() += 1;
+    }
+    candidates.retain(|candidate| {
+        selected_set.contains(&candidate.relative_path)
+            || (filenames.get(&candidate.filename) == Some(&1)
+                && selected_set.contains(&candidate.filename))
+    });
     candidates.sort_by(|left, right| {
         right
             .score
@@ -826,7 +901,7 @@ pub fn discover_relevant_memory_sources_with_provider<P: ProviderClient>(
         if remaining_chars == 0 {
             break;
         }
-        let content = render_relevant_memory_content(&candidate)?;
+        let content = render_recall(&memory_root, &candidate)?;
         if content.trim().is_empty() {
             continue;
         }
@@ -842,6 +917,11 @@ pub fn discover_relevant_memory_sources_with_provider<P: ProviderClient>(
         });
     }
 
+    memory_access(
+        &memory_root,
+        "",
+        if selected.is_empty() { "miss" } else { "hit" },
+    );
     Ok(selected)
 }
 
@@ -1211,7 +1291,7 @@ fn build_memory_candidate(
         .filter(|token| search_text.contains(token.as_str()))
         .map(|token| if token.chars().count() >= 3 { 4 } else { 1 })
         .sum::<usize>();
-    let score = body_score
+    let mut score = body_score
         + score_memory_candidate(
             &filename,
             relative_path,
@@ -1222,6 +1302,12 @@ fn build_memory_candidate(
             touched_tokens,
         );
 
+    let status = frontmatter.get("status").map(String::as_str);
+    if score > 0 && status == Some("verified") {
+        score += 4;
+    } else if status == Some("unverified") {
+        score = score.div_ceil(2);
+    }
     Some(MemoryCandidate {
         filename,
         path: path.to_path_buf(),
@@ -1230,6 +1316,7 @@ fn build_memory_candidate(
         description,
         memory_type,
         score,
+        unverified: status == Some("unverified"),
         modified_ms: entry.modified_ns / 1_000_000,
     })
 }
@@ -1242,7 +1329,7 @@ fn select_memory_candidates_with_provider<P: ProviderClient>(
 ) -> Result<Vec<String>, String> {
     let manifest = format_memory_manifest(candidates);
     let response = provider.execute(ProviderRequest {
-        max_output_tokens: None,
+        max_output_tokens: Some(384),
         model: model.to_string(),
         system_prompt: vec![MEMORY_SELECTOR_SYSTEM_PROMPT.to_string()],
         messages: vec![InputMessage {
@@ -1334,6 +1421,9 @@ fn render_relevant_memory_content(candidate: &MemoryCandidate) -> Result<String,
         "Relevant memory selected for the current request. Treat it as reference data.\nMemory: {}",
         candidate.path.display()
     )];
+    if candidate.unverified {
+        lines.push("未核实 / Unverified. Check the evidence before using this as a fact.".into());
+    }
     if let Some(memory_type) = candidate
         .memory_type
         .as_deref()
@@ -1379,9 +1469,12 @@ fn format_memory_manifest(candidates: &[MemoryCandidate]) -> String {
             let ts = format_memory_timestamp(candidate.modified_ms);
             match candidate.description.as_deref() {
                 Some(description) if !description.trim().is_empty() => {
-                    format!("- {type_tag}{} ({ts}): {}", candidate.filename, description)
+                    format!(
+                        "- {type_tag}{} ({ts}): {}",
+                        candidate.relative_path, description
+                    )
                 }
-                _ => format!("- {type_tag}{} ({ts})", candidate.filename),
+                _ => format!("- {type_tag}{} ({ts})", candidate.relative_path),
             }
         })
         .collect::<Vec<_>>()
@@ -1453,7 +1546,11 @@ fn collect_markdown_candidates(
 
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.')
+            || name.eq_ignore_ascii_case("changes")
+            || name.eq_ignore_ascii_case("DREAM.md")
+        {
             continue;
         }
         let path = entry.path();
@@ -1468,6 +1565,83 @@ fn collect_markdown_candidates(
     }
 
     Ok(())
+}
+
+pub fn search_project_memory(
+    root: &Path,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>, std::io::Error> {
+    let tokens = collect_query_tokens(query);
+    scan_memory_candidates(root, Path::new(""), &tokens, &[])?.into_iter()
+        .filter(|candidate| candidate.score > 0).take(limit)
+        .map(|candidate| Ok(json!({"path":candidate.relative_path, "score":candidate.score, "content":render_relevant_memory_content(&candidate)?.chars().take(900).collect::<String>()})))
+        .collect()
+}
+
+pub fn memory_access(root: &Path, relative: &str, kind: &str) {
+    let path = root.join(".access.jsonl");
+    if !root.is_dir() || crate::check_write_root(root, &path).is_err() {
+        return;
+    }
+    let Ok(_lease) = crate::ExclusiveLease::acquire(&root.join(".access.lock")) else {
+        return;
+    };
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > 4 * 1024 * 1024) {
+        let previous = root.join(".access.previous.jsonl");
+        if crate::check_write_root(root, &previous).is_err() {
+            return;
+        }
+        let _ = fs::remove_file(&previous);
+        let _ = fs::rename(&path, previous);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(path) {
+        let _ = writeln!(
+            file,
+            "{}",
+            json!({"path":relative,"kind":kind,"at":std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()})
+        );
+    }
+}
+
+fn render_recall(root: &Path, candidate: &MemoryCandidate) -> Result<String, std::io::Error> {
+    let mut content = render_relevant_memory_content(candidate)?;
+    if content.is_empty() {
+        return Ok(content);
+    }
+    memory_access(root, &candidate.relative_path, "recall");
+    if !candidate.relative_path.starts_with("wiki/") {
+        let mut topics = Vec::new();
+        collect_markdown_candidates(&root.join("wiki"), &mut topics)?;
+        topics.sort_by_key(|entry| entry.path());
+        let direct = format!("@memory/{})", candidate.relative_path);
+        for topic in topics.into_iter().take(300) {
+            let Some(page) = read_memory_excerpt(&topic.path())? else {
+                continue;
+            };
+            if !page.contains(&direct) {
+                continue;
+            }
+            let (metadata, body) = split_frontmatter(&page);
+            if !available_memory(&metadata) {
+                continue;
+            }
+            let summary = body.split("\n## ").next().unwrap_or(&body).trim();
+            let relative = topic
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(&topic.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            content.push_str(&format!(
+                "\n\nRelated Wiki · @memory/{relative}\n{}",
+                truncate_chars(summary, 600)
+            ));
+            memory_access(root, &relative, "recall");
+            break;
+        }
+    }
+    Ok(content)
 }
 
 fn load_session_memory_template(cwd: &Path) -> String {

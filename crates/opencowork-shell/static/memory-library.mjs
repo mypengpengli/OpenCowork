@@ -1,4 +1,4 @@
-export function initMemoryLibrary({ root, request, state, documents, refreshMemory, openDocument, openSession, openExcerpt, openOriginal, askMaterial }) {
+export function initMemoryLibrary({ root, request, state, documents, refreshMemory, openDocument, editGoals, openSession, openExcerpt, openOriginal, askMaterial }) {
   const tr = (zh, en) => state.locale === 'zh' ? zh : en
   function el(tag, text = '', className = '') {
     const item = document.createElement(tag)
@@ -34,6 +34,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
   }
 
   const inbox = section(tr('待审核记忆', 'Memory inbox'))
+  const dreams = section(tr('整理记录', 'Memory organization'))
   const materials = section(tr('资料与日志', 'Materials and logs'))
   const wiki = section(tr('项目 Wiki', 'Project Wiki'))
   const feedback = el('p', '', 'drawer-note')
@@ -41,9 +42,10 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
   root.prepend(feedback)
 
   async function refreshInbox() {
-    const [candidates, queue] = await Promise.all([
+    const [candidates, queue, organization] = await Promise.all([
       request('/api/memory/inbox'),
       request('/api/background-memory'),
+      request('/api/memory/dream'),
     ])
     const body = inbox.body
     body.replaceChildren(row(
@@ -61,7 +63,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
         await refreshInbox()
       })))
     }
-    if (!candidates.length) body.append(el('p', tr('没有待审核记忆。', 'No memories awaiting review.')))
+    if (!candidates.length && !organization.pending.length) body.append(el('p', tr('没有待审核记忆。', 'No memories awaiting review.')))
     for (const candidate of candidates) {
       const card = el('article', '', 'settings-list-card')
       const editor = el('textarea', '', 'memory-library-input')
@@ -88,6 +90,123 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       ))
       body.append(card)
     }
+    for (const { change, before, after } of organization.pending) {
+      const card = el('article', '', 'settings-list-card')
+      const comparison = el('details')
+      comparison.append(el('summary', tr('对照旧版和拟写入内容', 'Compare current and proposed versions')))
+      comparison.append(el('pre', before ?? tr('新文件', 'New file')), el('pre', after ?? tr('拟删除', 'Proposed deletion')))
+      const review = async action => {
+        await post('/api/memory/changes', { id: change.id, action })
+        await refreshMemory()
+        await refreshInbox()
+      }
+      card.append(el('h4', change.path), comparison, row(
+        button(tr('采用', 'Approve'), () => review('approve')),
+        button(tr('忽略', 'Dismiss'), () => review('dismiss')),
+      ))
+      body.append(card)
+    }
+  }
+
+  let dreamPoll = null
+  async function refreshDreams() {
+    const data = await request('/api/memory/dream')
+    const latest = data.runs[0]
+    const count = latest?.changed || 0
+    dreams.summary.textContent = count ? `${tr('整理记录', 'Memory organization')} · ${count}` : tr('整理记录', 'Memory organization')
+    if (!dreams.detail.open) return
+    const body = dreams.body
+    const policy = el('select', '', 'memory-library-input')
+    policy.setAttribute('aria-label', tr('记忆写入档位', 'Memory write policy'))
+    for (const [name, label] of [
+      ['autonomous', tr('自主', 'Autonomous')], ['balanced', tr('平衡', 'Balanced')], ['conservative', tr('保守', 'Conservative')],
+    ]) policy.add(new Option(label, name))
+    policy.value = data.policy
+    const guided = el('select', '', 'memory-library-input')
+    guided.setAttribute('aria-label', tr('老模型增强提示', 'Guidance for older models'))
+    for (const [value, label] of [['auto', tr('自动', 'Automatic')], ['true', tr('开启', 'On')], ['false', tr('关闭', 'Off')]]) guided.add(new Option(label, value))
+    guided.value = data.guidedPrompt == null ? 'auto' : String(data.guidedPrompt)
+    function field(label, type, value) {
+      const wrapper = el('label', label)
+      const input = el('input', '', 'memory-library-input')
+      input.type = type
+      if (type === 'checkbox') input.checked = value
+      else input.value = value
+      wrapper.append(input)
+      return [wrapper, input]
+    }
+    const [enabled, enabledInput] = field(tr('自动整理', 'Automatic organization'), 'checkbox', data.settings.enabled)
+    const [idle, idleInput] = field(tr('空闲分钟', 'Minutes idle'), 'number', data.settings.idleMinutes)
+    idleInput.min = 1
+    idleInput.max = 1440
+    const [daily, dailyInput] = field(tr('每天整理', 'Daily run'), 'checkbox', data.settings.daily)
+    const [time, timeInput] = field(tr('每日时间', 'Daily time'), 'time', data.settings.dailyTime)
+    const [timezone, timezoneInput] = field(tr('时区', 'Time zone'), 'text', data.settings.timezone)
+    const template = el('select', '', 'memory-library-input')
+    template.setAttribute('aria-label', tr('记忆目标模板', 'Memory goals template'))
+    template.add(new Option(tr('编程项目', 'Coding project'), 'coding'))
+    template.add(new Option(tr('个人助理', 'Personal assistant'), 'personal'))
+    template.value = data.settings.template
+    const save = button(tr('保存整理设置', 'Save organization settings'), async () => {
+      await post('/api/memory/preferences', {
+        policy: policy.value,
+        guidedPrompt: guided.value === 'auto' ? null : guided.value === 'true',
+        dreaming: { enabled: enabledInput.checked, idleMinutes: Number(idleInput.value), daily: dailyInput.checked, dailyTime: timeInput.value, timezone: timezoneInput.value, template: template.value },
+      })
+      feedback.textContent = tr('整理设置已保存', 'Organization settings saved')
+      await refreshDreams()
+    })
+    const run = button(data.running ? tr('正在整理…', 'Organizing…') : tr('立即整理', 'Organize now'), async () => {
+      await post('/api/memory/dream', {})
+      await refreshDreams()
+    })
+    run.disabled = data.running
+    const goals = el('details')
+    goals.append(el('summary', 'DREAM.md'), el('pre', data.goals), button(tr('编辑目标', 'Edit goals'), () => editGoals(data.goals)))
+    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy, guided, template), row(enabled, idle, daily, time, timezone, save), goals)
+    const undone = new Set(data.changes.filter(change => change.action === 'undo').map(change => change.related))
+    const applied = data.changes.filter(change => change.status === 'applied' && ['edit', 'approve'].includes(change.action) && change.origin !== 'system' && !undone.has(change.id))
+    const undo = async (id, action) => {
+      const result = await post('/api/memory/changes', { id, action })
+      const skipped = result.skipped?.length ? ` · ${tr('保留较新的编辑', 'Kept newer edits')} ${result.skipped.join(', ')}` : ''
+      feedback.textContent = `${tr('已撤销', 'Reverted')} ${result.undone?.length || 0}${skipped}`
+      await refreshMemory()
+      await refreshDreams()
+    }
+    const status = value => ({running: tr('进行中', 'Running'), completed: tr('已完成', 'Completed'), failed: tr('失败', 'Failed'), interrupted: tr('已中断', 'Interrupted')})[value] || value
+    const stepLabels = { verify: tr('核对', 'Verify'), merge: tr('合并', 'Merge'), wiki: 'Wiki', links: tr('修复链接', 'Repair links'), index: tr('整理首页', 'Update index'), patterns: tr('归纳经验', 'Find patterns'), goals: tr('复盘目标', 'Review goals') }
+    for (const record of data.runs) {
+      const detail = el('details', '', 'settings-list-card')
+      const date = new Date(record.startedAt * 1000).toLocaleString()
+      detail.append(el('summary', `${date} · ${status(record.status)} · ${tr('改动', 'Changes')} ${record.changed || 0} · ${record.tokens || 0} tokens`))
+      if (record.error) detail.append(el('p', record.error))
+      if (record.changed && record.status !== 'running') detail.append(button(tr('回滚本次整理', 'Roll back run'), () => undo(record.id, 'rollback')))
+      for (const step of record.steps) {
+        detail.append(el('p', `${stepLabels[step.step] || step.step} · ${step.changes.length} · ${step.elapsedMs} ms`))
+        for (const change of step.changes) {
+          const actions = [el('span', change.path)]
+          if (applied.some(entry => entry.id === change.id)) actions.push(button(tr('撤销', 'Undo'), () => undo(change.id, 'undo')))
+          detail.append(row(...actions))
+          const diff = step.diffs?.find(entry => entry.id === change.id)
+          if (diff && !diff.omitted && (diff.removed.length || diff.added.length)) {
+            const comparison = el('details')
+            comparison.append(el('summary', tr('查看改动', 'Show changes')), el('pre', [...diff.removed.map(line => `- ${line}`), ...diff.added.map(line => `+ ${line}`)].join('\n')))
+            detail.append(comparison)
+          }
+        }
+      }
+      body.append(detail)
+    }
+    const listed = new Set(data.runs.flatMap(record => record.steps.flatMap(step => step.changes.map(change => change.id))))
+    const online = applied.filter(change => !listed.has(change.id))
+    if (online.length) {
+      const detail = el('details', '', 'settings-list-card')
+      detail.append(el('summary', tr('会话和后台改动', 'Conversation and extraction changes')))
+      for (const change of online) detail.append(row(el('span', change.path), button(tr('撤销', 'Undo'), () => undo(change.id, 'undo'))))
+      body.append(detail)
+    }
+    clearTimeout(dreamPoll)
+    if (data.running) dreamPoll = setTimeout(() => refreshDreams().catch(error => { feedback.textContent = error.message }), 2000)
   }
 
   const file = el('input')
@@ -246,11 +365,13 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
 
   const view = [
     [inbox, refreshInbox, '待审核记忆', 'Memory inbox'],
+    [dreams, refreshDreams, '整理记录', 'Memory organization'],
     [materials, refreshMaterials, '资料与日志', 'Materials and logs'],
     [wiki, refreshWiki, '项目 Wiki', 'Project Wiki'],
   ]
   for (const [panel, refresh] of view) {
     panel.detail.ontoggle = () => {
+      if (panel === dreams && !panel.detail.open) clearTimeout(dreamPoll)
       if (panel.detail.open) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
     }
   }
@@ -259,7 +380,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     refresh() {
       for (const [panel, refresh, zh, en] of view) {
         panel.summary.textContent = tr(zh, en)
-        if (panel.detail.open) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
+        if (panel.detail.open || panel === dreams) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
       }
     },
   }
