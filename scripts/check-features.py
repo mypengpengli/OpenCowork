@@ -24,16 +24,26 @@ def check(executable):
             seen.append(body)
             if not body.get('stream'):
                 extraction.append(body)
-                assert body['max_tokens'] == 768
+                assert body['max_tokens'] == 3072
                 time.sleep(1.5)
                 fact = 'This fixture uses Rust for its runtime.' if len(extraction) == 1 else 'This fixture uses Rust 2024 for its runtime.'
-                result = {'choices': [{'message': {'content': json.dumps({'notes': [{'title': 'Test project convention', 'fact': fact, 'evidence': fact}]})}}]}
+                context = json.loads(body['messages'][-1]['content'])
+                output = {'notes': [{'title': 'Test project convention', 'fact': fact, 'evidence': fact}]}
+                if not context['extractNotes']:
+                    assert context['user'] == ''
+                    evidence = [row['id'] for row in context['transcript'] if row.get('kind') == 'result']
+                    output = {'notes': [], 'procedure': {'title': 'Check two fixture files',
+                        'steps': 'Read fixture.txt and large.txt to confirm the two inputs.',
+                        'evidenceIds': evidence}}
+                result = {'choices': [{'message': {'content': json.dumps(output)}}]}
                 data = json.dumps(result).encode()
                 self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
                 return
             user = '\n'.join(m['content'] for m in body['messages'] if m['role']=='user' and isinstance(m.get('content'),str))
             results = [m for m in body['messages'] if m['role']=='tool']
             tool = None
+            if user.rstrip().endswith('继续') and len(results) < 2:
+                tool=('read_file',{'path': ['fixture.txt','large.txt'][len(results)]})
             if 'computer-snapshot' in user and not results: tool=('Computer',{'action':'snapshot'})
             if 'computer-screenshot' in user and not results: tool=('Computer',{'action':'screenshot'})
             if 'computer-stale-image' in user:
@@ -47,7 +57,7 @@ def check(executable):
                 screenshots.extend(images)
             if results:
                 assert 'Computer action failed' not in results[-1]['content'], results[-1]['content']
-            delta = {'tool_calls':[{'index':0,'id':'call-fixture','type':'function','function':{'name':tool[0],'arguments':json.dumps(tool[1])}}]} if tool else {'content':'Verified fixture. This fixture uses Rust for its runtime.'}
+            delta = {'tool_calls':[{'index':0,'id':f'call-fixture-{len(results)}','type':'function','function':{'name':tool[0],'arguments':json.dumps(tool[1])}}]} if tool else {'content':'Verified fixture. This fixture uses Rust for its runtime.'}
             events = [ {'choices':[{'index':0,'delta':delta,'finish_reason':None}]}, {'choices':[{'index':0,'delta':{},'finish_reason':'tool_calls' if tool else 'stop'}]} ]
             data = ''.join('data: '+json.dumps(e)+'\n\n' for e in events).encode()+b'data: [DONE]\n\n'
             self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -145,6 +155,32 @@ def check(executable):
                 api('/api/memory/inbox',{'id':candidates[0]['id'],'action':'adopt','originalRevision':conflict['revision']})
                 assert 'Rust 2024' in note.read_text(encoding='utf-8')
                 print('PASS: verified evidence, review, conflict staging and explicit replacement')
+                api('/api/execution-settings', {'learning': {'enabled': True}})
+                chat('继续')
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    learned = [p for p in config.rglob('learned-*.json')
+                               if json.loads(p.read_text(encoding='utf-8')).get('title') == 'Check two fixture files']
+                    if learned:
+                        break
+                    time.sleep(.2)
+                assert learned, ('Transient turn did not generate a skill candidate', len(extraction))
+                assert len(json.loads(learned[0].read_text(encoding='utf-8'))['evidenceIds']) == 2
+                assert not api('/api/memory/inbox')
+                print('PASS: a continue-only turn learns a skill from two tool results without extracting notes')
+                transfer = api('/api/settings-transfer')
+                assert transfer['format'] == 'opencowork-settings'
+                transfer['settings']['permissionMode'] = 'read-only'
+                transfer['settings']['provider']['apiKey'] = 'fixture-secret-should-not-be-imported'
+                api('/api/settings-transfer', {'action': 'import', 'document': transfer})
+                assert api('/api/permission')['value'] == 'read-only'
+                exported = json.dumps(api('/api/settings-transfer'))
+                assert 'fixture-secret-should-not-be-imported' not in exported
+                backup = project / '.opencowork' / 'settings.previous.json'
+                assert json.loads(backup.read_text(encoding='utf-8'))['permissionMode'] == 'danger-full-access'
+                api('/api/settings-transfer', {'action': 'reset'}, status=400)
+                assert api('/api/permission')['value'] == 'read-only'
+                print('PASS: configuration transfer, backup, credential filtering and reset confirmation')
 
                 print('PASS: workspace diffs, path containment, reference/session budgets, diagnostics, resumable plans, feature switches, and budgeted memory extraction')
             finally:

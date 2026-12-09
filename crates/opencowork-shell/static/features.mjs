@@ -4,27 +4,6 @@ import { initSubagents } from '/subagents.mjs'
 export function initFeaturePanels({ state, request, composer, status, prepareTask, openSession, setView }) {
   const ui = createUi(state, status), { tr, el, button, bind } = ui
   let references = [], files = [], changes = [], selected = '', previewToken = 0, contextToken = 0, currentId, refreshTimer
-  const settings = el('article', '', 'settings-card feature-settings')
-  const heading = el('h3', tr('电脑控制与后台记忆', 'Computer control and background memory'))
-  const computer = document.createElement('input'); computer.type = 'checkbox'; computer.id = 'computer-enabled'
-  const memory = document.createElement('input'); memory.type = 'checkbox'; memory.id = 'background-memory-enabled'
-  function toggle(input, text) { const label = el('label', '', 'feature-toggle'); label.append(input, el('span', text)); return label }
-  const feedback = el('p', '', 'settings-card-copy'); feedback.setAttribute('role', 'status')
-  settings.append(heading,
-    toggle(computer, tr('开启电脑控制（默认开启）', 'Enable computer control (on by default)')),
-    el('p', tr('允许智能体查看窗口、截图和操作鼠标键盘。关闭时会停止当前任务；也可以随时使用聊天中的停止按钮。', 'Let the agent inspect windows, capture screenshots and use the mouse and keyboard. Disabling stops active turns. The chat Stop button is always available.'), 'settings-card-copy'),
-    toggle(memory, tr('完成回复后自动提取项目记忆', 'Extract project memories after successful replies')),
-    el('p', tr('每个项目最多每分钟提取一次。首次读取该会话已有的用户和助手文本，之后一次读取全部新增文本。每次最多生成 3 条记忆（768 token），可在记忆设置中编辑或删除。', 'At most once per minute per project. The first request reads the session’s existing user and assistant text. Later requests read all new text since the last successful review. Each review can produce up to 3 notes (768 tokens). Edit or delete them in Memory settings.'), 'settings-card-copy'),
-    button(tr('保存功能设置', 'Save feature settings'), async () => {
-      const result = await request('/api/features', { method: 'POST', body: JSON.stringify({ computerEnabled: computer.checked, backgroundMemoryEnabled: memory.checked }) })
-      computer.checked = result.computerEnabled; memory.checked = result.backgroundMemoryEnabled
-      window.dispatchEvent(new CustomEvent('opencowork:features-changed', { detail: result }))
-      feedback.textContent = tr('设置已保存', 'Settings saved')
-    }), feedback)
-  window.addEventListener('opencowork:features-changed', event => { computer.checked = event.detail.computerEnabled })
-  document.querySelector('#settings-permission-panel .settings-card-list').prepend(settings)
-  request('/api/features').then(data => { computer.checked = data.computerEnabled; memory.checked = data.backgroundMemoryEnabled; computer.disabled = !data.computerSupported; if (!data.computerSupported) feedback.textContent = tr('电脑控制目前支持 Windows。', 'Computer control currently supports Windows.') }).catch(e => { feedback.textContent = e.message })
-
   const tools = el('section', '', 'workspace-tools')
   const childTasks = initSubagents({ ui, request, state, tools })
   const browser = document.createElement('details'); browser.className = 'feature-disclosure'
@@ -32,7 +11,9 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   const toolbar = el('div', '', 'feature-toolbar')
   const search = document.createElement('input'); bind(search, tr('按路径筛选文件', 'Filter files by path'), 'placeholder'); bind(search, search.placeholder, 'aria-label')
   const onlyChanges = document.createElement('input'); onlyChanges.type = 'checkbox'
-  toolbar.append(search, toggle(onlyChanges, tr('只看更改', 'Changed files only')), button(tr('刷新', 'Refresh'), loadFiles))
+  const changeFilter = el('label', '', 'feature-toggle')
+  changeFilter.append(onlyChanges, el('span', tr('只看更改', 'Changed files only')))
+  toolbar.append(search, changeFilter, button(tr('刷新', 'Refresh'), loadFiles))
   const fileList = el('div', '', 'feature-file-list'); const code = el('pre', '', 'feature-file-preview'); code.tabIndex = 0
   const fileActions = el('div', '', 'feature-toolbar'); const fileTitle = el('strong', tr('选择文件查看内容', 'Choose a file'))
   const contentButton = button(tr('内容', 'Content'), () => showFile(selected, false))
@@ -128,7 +109,7 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
     } else diagBody.append(el('p', tr('完成一轮对话后显示实际选用的上下文来源。', 'Sources selected for the turn appear after a reply completes.')))
   }
   function scheduleRefresh() { if (refreshTimer) return; refreshTimer = setTimeout(() => { refreshTimer = null; refresh().catch(e => status(e.message, true)) }, 150) }
-  const polling = setInterval(() => { if (document.hidden) return; if (state.sending) scheduleRefresh(); if (memory.checked && state.currentView === 'settings') request('/api/background-memory').then(s => {feedback.textContent = tr(`后台记忆：${s.state}${s.notesWritten != null ? `，新增 ${s.notesWritten} 条` : ''}`, `Background memory: ${s.state}${s.notesWritten != null ? `, ${s.notesWritten} notes` : ''}`)}).catch(() => {}) }, 2000)
+  const polling = setInterval(() => { if (!document.hidden && state.sending) scheduleRefresh() }, 2000)
   window.addEventListener('pagehide', () => clearInterval(polling))
   const workflows = initWorkflows({ state, request, composer, status, prepareTask, openSession })
   const taskStatus = el('span', '', 'task-status-summary')
@@ -180,7 +161,6 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   tools.replaceChildren(menu, panel, parking, liveStatus)
   const attachments = el('div', '', 'composer-attachments'); attachments.append(chips, refBudget)
   composer.before(attachments)
-  document.querySelector('#settings-environment-panel').append(document.querySelector('#runtime-card'))
   function updateControls() {
     const disabled = (n, value) => { n.disabled = Boolean(value || n.dataset.busy) }
     disabled(contentButton, !selected || fileLoading); disabled(diffButton, !selected || fileLoading)

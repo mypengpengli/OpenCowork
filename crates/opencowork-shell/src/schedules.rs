@@ -39,8 +39,16 @@ pub(super) fn next(v: &Value, after: u64) -> Result<u64, String> {
         .map_err(|_| "Unknown IANA timezone")?;
     let time = chrono::NaiveTime::parse_from_str(v["dailyTime"].as_str().unwrap_or(""), "%H:%M")
         .map_err(|_| "Use HH:MM")?;
+    next_daily(&tz, time, after)
+}
+
+pub(super) fn next_daily(
+    tz: &impl TimeZone,
+    time: chrono::NaiveTime,
+    after: u64,
+) -> Result<u64, String> {
     let instant = chrono::DateTime::from_timestamp(after as i64, 0).ok_or("Invalid date")?;
-    let mut date = instant.with_timezone(&tz).date_naive();
+    let mut date = instant.with_timezone(tz).date_naive();
     for _ in 0..370 {
         // Gaps are skipped; a repeated local clock time runs at its first instant.
         if let Some(candidate) = tz
@@ -258,6 +266,9 @@ pub(super) fn start(state: ShellState) {
                         references: vec![],
                         goal: None,
                         model: None,
+                        provider_profile_id: None,
+                        permission_mode: None,
+                        reasoning_effort: None,
                     };
                     let mut result = serde_json::json!({"jobId":id,"jobName":job["name"],"sessionId":session,"status":"failed","at":now()});
                     match chat::stream_turn(State(state), Json(payload)).await {

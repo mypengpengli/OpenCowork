@@ -1,5 +1,129 @@
 use super::*;
 use opencowork_api::*;
+
+fn record(cwd: &Path, id: &str) -> Result<ProviderProfileRecord, String> {
+    let settings = read_settings(cwd).map_err(|error| error.message)?;
+    let (profiles, _) = read_provider_profiles(&settings);
+    if profiles.is_empty() && id == "default-provider" {
+        let config = ConfigLoader::default_for(cwd)
+            .load()
+            .map_err(|error| error.to_string())?;
+        return Ok(default_provider_profile_record(&config));
+    }
+    profiles
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| "Provider profile not found".into())
+}
+
+pub(super) fn saved_profile(cwd: &Path, id: &str) -> Result<(String, OpenAiCompatProfile), String> {
+    let entry = record(cwd, id)?;
+    if !entry.api_key.is_empty() {
+        env::set_var(&entry.api_key_env, &entry.api_key);
+    }
+    let mut profile = OpenAiCompatProfile::custom(
+        &entry.name,
+        &entry.api_key_env,
+        &entry.base_url,
+        entry.base_url_env,
+    )
+    .with_timeout_ms(entry.timeout_ms)
+    .with_streaming(entry.streaming)
+    .with_max_retries(entry.max_retries);
+    profile.capabilities = entry.model_capabilities;
+    profile.reasoning_effort = default_reasoning_effort(
+        ConfigLoader::default_for(cwd)
+            .load()
+            .map_err(|error| error.to_string())?
+            .merged(),
+    );
+    Ok((entry.model, profile))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelDiscovery {
+    id: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+}
+
+pub(super) async fn models(
+    State(state): State<ShellState>,
+    Json(request): Json<ModelDiscovery>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let existing = request
+            .id
+            .as_deref()
+            .map(|id| record(&state.cwd, id))
+            .transpose()
+            .map_err(ApiError::bad_request)?;
+        let endpoint = reqwest::Url::parse(&format!(
+            "{}/models",
+            request.base_url.trim_end_matches('/')
+        ))
+        .map_err(|_| ApiError::bad_request("Invalid model service URL"))?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+        {
+            return Err(ApiError::bad_request(
+                "Use an HTTP(S) model service URL without credentials",
+            ));
+        }
+        let key = request
+            .api_key
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .filter(|profile| {
+                        profile.base_url.trim_end_matches('/')
+                            == request.base_url.trim_end_matches('/')
+                    })
+                    .and_then(|profile| {
+                        if profile.api_key.is_empty() {
+                            env::var(&profile.api_key_env).ok()
+                        } else {
+                            Some(profile.api_key.clone())
+                        }
+                    })
+            });
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(internal_error)?;
+        let query = client.get(endpoint);
+        let query = if let Some(key) = key {
+            query.bearer_auth(key)
+        } else {
+            query
+        };
+        let value: Value = query
+            .send()
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.json())
+            .map_err(|_| {
+                ApiError::bad_request(
+                    "Could not list models. You can enter the model name manually.",
+                )
+            })?;
+        let mut ids = value["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .take(1000)
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        Ok(Json(ids))
+    })
+    .await
+    .map_err(internal_error)?
+}
 pub(super) fn profile(
     cwd: &Path,
     background: bool,
@@ -34,16 +158,23 @@ pub(super) fn profile(
     if let Some(provider) = c.provider() {
         profile.capabilities = provider.capabilities().clone();
     }
-    profile.reasoning_effort = c
-        .merged()
+    profile.reasoning_effort = default_reasoning_effort(c.merged());
+    Ok((model, profile))
+}
+fn default_reasoning_effort(settings: &Value) -> Option<String> {
+    settings
         .pointer("/execution/reasoningEffort")
         .and_then(Value::as_str)
         .filter(|s| ["none", "minimal", "low", "medium", "high"].contains(s))
-        .map(str::to_owned);
-    Ok((model, profile))
+        .map(str::to_owned)
 }
+
 pub(super) fn worker() -> Result<(), String> {
-    let (model, profile) = profile(&env::current_dir().map_err(|e| e.to_string())?, false)?;
+    let cwd = env::current_dir().map_err(|e| e.to_string())?;
+    let (model, profile) = match env::var("OPENCOWORK_PROBE_PROFILE") {
+        Ok(id) => saved_profile(&cwd, &id)?,
+        Err(_) => profile(&cwd, false)?,
+    };
     let mut client = OpenAiCompatClient::from_profile(profile)?;
     let mut checks = Vec::new();
     for kind in ["connection", "tools", "vision", "streaming"] {
@@ -132,7 +263,15 @@ pub(super) fn worker() -> Result<(), String> {
     );
     Ok(())
 }
-pub(super) async fn probe(State(state): State<ShellState>) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+pub(super) struct Probe {
+    id: Option<String>,
+}
+
+pub(super) async fn probe(
+    State(state): State<ShellState>,
+    target: Option<Json<Probe>>,
+) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(env::current_exe().map_err(internal_error)?);
         cmd.arg("--provider-probe")
@@ -141,6 +280,10 @@ pub(super) async fn probe(State(state): State<ShellState>) -> Result<Json<Value>
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
+        if let Some(id) = target.and_then(|Json(value)| value.id) {
+            record(&state.cwd, &id).map_err(ApiError::bad_request)?;
+            cmd.env("OPENCOWORK_PROBE_PROFILE", id);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

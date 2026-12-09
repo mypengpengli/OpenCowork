@@ -1,4 +1,4 @@
-import { initSetup } from '/setup.mjs'
+import { initSettings } from '/settings-schema.mjs'
 import { renderMarkdown } from '/markdown.mjs'
 import { initMemoryLibrary } from '/memory-library.mjs'
 import { initHistorySearch } from '/history-search.mjs'
@@ -10,7 +10,8 @@ import { appendDraft, processMessageIndexes, processMessageGroups, resolveSlashI
 let fullHistorySearch
 let featurePanels
 let schedulesPage
-const selectedWorkspaceId = new URL(location.href).searchParams.get('workspace') || ''
+const selectedWorkspaceId = new URL(location.href).searchParams.get('workspace') ?? localStorage.getItem('opencowork-default-workspace-id') ?? ''
+const systemLocale = () => navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
 const workspaceHeaders = selectedWorkspaceId ? { 'X-OpenCowork-Workspace': selectedWorkspaceId } : {}
 
 function loadPaneState() {
@@ -39,7 +40,8 @@ const state = {
   collapsedProjects: new Set(),
   workspaceSwitching: false,
   sessionLoadToken: 0,
-  locale: localStorage.getItem('opencowork-shell-locale') === 'en' ? 'en' : 'zh',
+  locale: ['zh', 'en'].includes(localStorage.getItem('opencowork-shell-locale'))
+    ? localStorage.getItem('opencowork-shell-locale') : systemLocale(),
   currentView: 'chat',
   currentSessionId: null,
   currentSession: null,
@@ -87,6 +89,8 @@ const state = {
     selectedKey: null,
     selectedDocument: null,
     draftContent: '',
+    originalContent: '',
+    editing: false,
     revision: '',
     searchMatches: null,
     rememberSource: null,
@@ -185,35 +189,16 @@ const els = {
   historyCountChip: document.querySelector('#history-count-chip'),
   historyList: document.querySelector('#history-list'),
   settingsWorkspaceChip: document.querySelector('#settings-workspace-chip'),
-  headerNewSkillButton: document.querySelector('#header-new-skill-button'),
-  headerNewMcpButton: document.querySelector('#header-new-mcp-button'),
   settingsTabs: Array.from(document.querySelectorAll('.settings-tab')),
   settingsProviderPanel: document.querySelector('#settings-provider-panel'),
   settingsPermissionPanel: document.querySelector('#settings-permission-panel'),
   settingsEnvironmentPanel: document.querySelector('#settings-environment-panel'),
   settingsMemoryPanel: document.querySelector('#settings-memory-panel'),
   settingsAcpPanel: document.querySelector('#settings-acp-panel'),
-  permissionCard: document.querySelector('#permission-card'),
   runtimeCard: document.querySelector('#runtime-card'),
   localeCard: document.querySelector('#locale-card'),
   pathsCard: document.querySelector('#paths-card'),
   providerProfileHeader: document.querySelector('#provider-profile-header'),
-  overviewProviderCard: document.querySelector('#overview-provider-card'),
-  overviewProviderValue: document.querySelector('#overview-provider-value'),
-  overviewProviderMeta: document.querySelector('#overview-provider-meta'),
-  overviewSkillsCard: document.querySelector('#overview-skills-card'),
-  overviewSkillsValue: document.querySelector('#overview-skills-value'),
-  overviewSkillsMeta: document.querySelector('#overview-skills-meta'),
-  overviewMcpCard: document.querySelector('#overview-mcp-card'),
-  overviewMcpValue: document.querySelector('#overview-mcp-value'),
-  overviewMcpMeta: document.querySelector('#overview-mcp-meta'),
-  overviewLocaleCard: document.querySelector('#overview-locale-card'),
-  overviewLocaleValue: document.querySelector('#overview-locale-value'),
-  overviewLocaleMeta: document.querySelector('#overview-locale-meta'),
-  permissionSummaryValue: document.querySelector('#permission-summary-value'),
-  permissionModeSelect: document.querySelector('#permission-mode-select'),
-  savePermissionButton: document.querySelector('#save-permission-button'),
-  providerProfileCountChip: document.querySelector('#provider-profile-count-chip'),
   providerProfileList: document.querySelector('#provider-profile-list'),
   newProviderProfileButton: document.querySelector('#new-provider-profile-button'),
   settingsSkillsPanel: document.querySelector('#settings-skills-panel'),
@@ -225,11 +210,9 @@ const els = {
   memoryGuidePanel: document.querySelector('#memory-guide-panel'),
   memoryGuideGrid: document.querySelector('#memory-guide-grid'),
   memoryGuideSteps: document.querySelector('#memory-guide-steps'),
-  memoryOverviewGrid: document.querySelector('#memory-overview-grid'),
   memoryCountChip: document.querySelector('#memory-count-chip'),
   memoryCreateScope: document.querySelector('#memory-create-scope'),
   memoryCreatePath: document.querySelector('#memory-create-path'),
-  memoryCreateButton: document.querySelector('#memory-create-button'),
   memoryRememberForm: document.querySelector('#memory-remember-form'),
   memoryRememberDestination: document.querySelector('#memory-remember-destination'),
   memoryRememberContent: document.querySelector('#memory-remember-content'),
@@ -250,8 +233,6 @@ const els = {
   memorySaveButton: document.querySelector('#memory-save-button'),
   memoryReloadButton: document.querySelector('#memory-reload-button'),
   memoryDeleteButton: document.querySelector('#memory-delete-button'),
-  openProviderDrawerButton: document.querySelector('#open-provider-drawer-button'),
-  localeCardButton: document.querySelector('#locale-card-button'),
   localeCurrentValue: document.querySelector('#locale-current-value'),
   providerSummaryPermission: document.querySelector('#provider-summary-permission'),
   providerSummaryPersisted: document.querySelector('#provider-summary-persisted'),
@@ -261,7 +242,6 @@ const els = {
   skillsDirPath: document.querySelector('#skills-dir-path'),
   copySettingsPathButton: document.querySelector('#copy-settings-path-button'),
   copySkillsDirButton: document.querySelector('#copy-skills-dir-button'),
-  settingsNewSkillButton: document.querySelector('#settings-new-skill-button'),
   acpDefaultCwd: document.querySelector('#acp-default-cwd'),
   acpCodexArgs: document.querySelector('#acp-codex-args'),
   acpClaudeArgs: document.querySelector('#acp-claude-args'),
@@ -547,7 +527,7 @@ const MESSAGES = {
     'locale.current.zh': '中文',
     'locale.current.en': 'English',
     'empty.title': 'OpenCowork',
-    'empty.copy': '描述你的目标，使用文件、浏览器和电脑工具完成任务，并随时查看进度和更改。',
+    'empty.copy': '试着提个问题，或说说你想完成的任务。',
     'empty.example1': '看看这个项目，告诉我从哪里开始。',
     'empty.example2': '检查最近的代码更改，找出需要修复的问题。',
     'empty.example3': '把我的任务拆成步骤，并逐项完成。',
@@ -647,6 +627,27 @@ const MESSAGES = {
     'settings.overview': '配置概览',
     'history.count': '{{visible}} / {{total}}',
     'settings.kicker': '配置中心',
+    'settings.search': '搜索设置',
+    'settings.back': '返回工作区',
+    'memory.addNote': '新建笔记',
+    'memory.addNoteList': '笔记',
+    'memory.details': '文档信息',
+    'settings.defaultModel': '默认模型',
+    'settings.defaultChatModel': '对话默认模型',
+    'settings.providerPreset': '供应商预设',
+    'settings.fetchModels': '获取模型列表',
+    'settings.getKey': '获取 API Key',
+    'settings.languageSystem': '跟随系统',
+    'settings.tab.extensions': '扩展',
+    'settings.tab.advanced': '高级',
+    'settings.openMemory': '打开记忆库',
+    'settings.editGoals': '编辑整理规则',
+    'settings.memoryHelp': '了解记忆如何工作',
+    'settings.remoteChannels': '远程渠道（实验性）',
+    'settings.defaultProject': '默认项目目录',
+    'settings.chooseProject': '选择目录',
+    'settings.navHistory': '历史',
+    'settings.advancedOptions': '高级选项',
     'settings.title': '设置',
     'settings.copy': '管理模型、执行预算、工具权限、技能与记忆。',
     'settings.editApi': '编辑 API',
@@ -658,13 +659,13 @@ const MESSAGES = {
     'settings.copySkillsDir': '复制 Skills 路径',
     'settings.newSkillShortcut': '新建 Skill',
     'settings.noPath': '暂无路径',
-    'settings.tab.provider': 'Provider',
-    'settings.tab.permission': '权限',
+    'settings.tab.provider': '模型服务',
+    'settings.tab.permission': '权限与执行',
     'settings.tab.skills': 'Skills',
     'settings.tab.mcp': 'MCP',
     'settings.tab.memory': '记忆',
     'settings.tab.acp': '渠道/ACP',
-    'settings.tab.environment': '环境',
+    'settings.tab.environment': '通用',
     'settings.overviewSkillsMeta': '项目 {{project}} / 总计 {{total}}',
     'settings.overviewMcpMeta': '已配置 {{count}} 个服务',
     'settings.overviewLocaleMeta': '点击切换语言',
@@ -702,9 +703,9 @@ const MESSAGES = {
     'provider.apiKeyPlaceholder': 'sk-...',
     'provider.baseUrlPlaceholder': 'https://api.openai.com/v1',
     'provider.baseUrlEnvPlaceholder': 'OPENAI_BASE_URL',
-    'provider.modelHint': '直接用于当前壳层发起的会话请求，不改后端主循环默认值。',
-    'provider.nameHint': '用来区分供应商或路由，不会改底层运行时结构。',
-    'provider.apiKeyHint': '直接填入可用的 API Key；壳层会在请求前自动接到运行环境里。',
+    'provider.modelHint': '填写供应商提供的模型名称。',
+    'provider.nameHint': '用于辨认供应商。',
+    'provider.apiKeyHint': '使用供应商发给你的 API Key。',
     'provider.baseUrlHint': '填写兼容接口根地址；如果走官方默认地址，可保留默认值。',
     'provider.baseUrlEnvHint': '如果你会在不同环境之间切换地址，可以只在这里保存变量名。',
     'provider.timeoutHint': '请求超时只影响这层壳子的请求等待时间。',
@@ -720,9 +721,9 @@ const MESSAGES = {
     'provider.reasoningReplay': '接口要求回传 reasoning_content（含空值）',
     'provider.maxRetries': '临时错误重试次数',
     'provider.maxRetriesHint': '默认重试 2 次。仅重试连接失败、HTTP 408/409/429 和 5xx；已经开始输出的流不会自动重放。',
-    'providerProfiles.title': 'Provider 配置档',
-    'providerProfiles.copy': '可以保存多个 API 提供商配置档，并选择一个作为当前启用项。',
-    'providerProfiles.new': '新建 Provider 档',
+    'providerProfiles.title': '模型供应商',
+    'providerProfiles.copy': '添加模型服务并管理连接。',
+    'providerProfiles.new': '添加供应商',
     'providerProfiles.count': '{{visible}} / {{total}}',
     'providerProfiles.label': '配置档名称',
     'providerProfiles.labelPlaceholder': 'OpenAI 默认',
@@ -781,7 +782,7 @@ const MESSAGES = {
     'skill.contextHint': '只有需要和主会话隔离时才用 fork。',
     'skill.bodyHint': '这里保存真正写进 SKILL.md 的内容，可以直接写步骤、规则和边界。',
     'mcp.title': 'MCP 服务',
-    'mcp.copy': '管理壳层侧的 MCP 配置，不改运行时内部逻辑。',
+    'mcp.copy': '连接可以在对话中使用的工具服务。',
     'mcp.new': '新建服务',
     'mcp.searchPlaceholder': '搜索 MCP 名称、命令或地址',
     'mcp.count': '{{visible}} / {{total}}',
@@ -1185,7 +1186,7 @@ const MESSAGES = {
     'locale.current.zh': 'Chinese',
     'locale.current.en': 'English',
     'empty.title': 'OpenCowork',
-    'empty.copy': 'Describe your goal, work with files, browser and desktop tools, and review progress and changes.',
+    'empty.copy': 'Ask a question or describe the task you have in mind.',
     'empty.example1': 'Explore this project and suggest where to start.',
     'empty.example2': 'Review recent changes and find issues to fix.',
     'empty.example3': 'Break my task into steps and work through them.',
@@ -1285,6 +1286,27 @@ const MESSAGES = {
     'settings.overview': 'Configuration overview',
     'history.count': '{{visible}} / {{total}}',
     'settings.kicker': 'Configuration',
+    'settings.search': 'Search settings',
+    'settings.back': 'Back to workspace',
+    'memory.addNote': 'New note',
+    'memory.addNoteList': 'Notes',
+    'memory.details': 'Document details',
+    'settings.defaultModel': 'Default model',
+    'settings.defaultChatModel': 'Default chat model',
+    'settings.providerPreset': 'Provider preset',
+    'settings.fetchModels': 'List models',
+    'settings.getKey': 'Get an API key',
+    'settings.languageSystem': 'System default',
+    'settings.tab.extensions': 'Extensions',
+    'settings.tab.advanced': 'Advanced',
+    'settings.openMemory': 'Open memory library',
+    'settings.editGoals': 'Edit organization goals',
+    'settings.memoryHelp': 'How memory works',
+    'settings.remoteChannels': 'Remote channels (experimental)',
+    'settings.defaultProject': 'Default project directory',
+    'settings.chooseProject': 'Choose directory',
+    'settings.navHistory': 'History',
+    'settings.advancedOptions': 'Advanced options',
     'settings.title': 'Settings',
     'settings.copy': 'Manage models, execution budgets, tool permissions, skills and memories.',
     'settings.editApi': 'Edit API',
@@ -1296,13 +1318,13 @@ const MESSAGES = {
     'settings.copySkillsDir': 'Copy Skills Path',
     'settings.newSkillShortcut': 'New Skill',
     'settings.noPath': 'No path yet',
-    'settings.tab.provider': 'Provider',
-    'settings.tab.permission': 'Permissions',
+    'settings.tab.provider': 'Models',
+    'settings.tab.permission': 'Permissions & execution',
     'settings.tab.skills': 'Skills',
     'settings.tab.mcp': 'MCP',
     'settings.tab.memory': 'Memory',
     'settings.tab.acp': 'Channel/ACP',
-    'settings.tab.environment': 'Environment',
+    'settings.tab.environment': 'General',
     'acp.title': 'Channel/ACP',
     'acp.copy': 'Configure Discord as a remote development channel. Unbound channels stay in normal assistant mode; bound channels switch into isolated Codex CLI or Claude Code CLI sessions.',
     'acp.channelsTitle': 'Channel List',
@@ -1423,9 +1445,9 @@ const MESSAGES = {
     'provider.apiKeyPlaceholder': 'sk-...',
     'provider.baseUrlPlaceholder': 'https://api.openai.com/v1',
     'provider.baseUrlEnvPlaceholder': 'OPENAI_BASE_URL',
-    'provider.modelHint': 'Used by shell-issued chat requests without changing the backend loop default.',
-    'provider.nameHint': 'Use it to distinguish vendors or routes without changing the runtime structure.',
-    'provider.apiKeyHint': 'Paste the API key directly. The shell injects it into the runtime environment before requests.',
+    'provider.modelHint': 'Enter the model name from your provider.',
+    'provider.nameHint': 'Identify this provider.',
+    'provider.apiKeyHint': 'Use the API key issued by your provider.',
     'provider.baseUrlHint': 'Use the compatible API root. Keep the default if you rely on the standard host.',
     'provider.baseUrlEnvHint': 'If you switch endpoints by environment, keep only the variable name here.',
     'provider.timeoutHint': 'Timeout only affects request waiting on this shell layer.',
@@ -1441,9 +1463,9 @@ const MESSAGES = {
     'provider.reasoningReplay': 'API requires reasoning_content replay, including empty values',
     'provider.maxRetries': 'Transient error retries',
     'provider.maxRetriesHint': 'Defaults to 2 retries. Only connection failures and HTTP 408/409/429/5xx are retried; a stream that already started is never replayed.',
-    'providerProfiles.title': 'Provider Profiles',
-    'providerProfiles.copy': 'Save multiple API provider profiles and choose one as the active runtime profile.',
-    'providerProfiles.new': 'New Provider Profile',
+    'providerProfiles.title': 'Providers',
+    'providerProfiles.copy': 'Manage your model connections.',
+    'providerProfiles.new': 'Add provider',
     'providerProfiles.count': '{{visible}} / {{total}}',
     'providerProfiles.label': 'Profile Label',
     'providerProfiles.labelPlaceholder': 'OpenAI Default',
@@ -1502,7 +1524,7 @@ const MESSAGES = {
     'skill.contextHint': 'Use fork only when the skill truly needs to isolate from the main session.',
     'skill.bodyHint': 'This becomes the actual SKILL.md body, so keep steps, rules, and boundaries explicit.',
     'mcp.title': 'MCP Servers',
-    'mcp.copy': 'Manage shell-side MCP entries without changing runtime internals.',
+    'mcp.copy': 'Connect tools to use in chats.',
     'mcp.new': 'New Server',
     'mcp.searchPlaceholder': 'Search MCP name, command, or endpoint',
     'mcp.count': '{{visible}} / {{total}}',
@@ -2044,8 +2066,8 @@ function slashItemText(item) {
 function selectedCapabilityInput(raw = slashQuery()) {
   try {
     const catalog = {
-      skills: (state.bootstrap?.skills || []).map(skill => ({ ...skill, slug: deriveSkillSlug(skill) })),
-      mcpServers: state.bootstrap?.mcpServers || [], tools: state.slashCatalog.tools || [],
+      skills: (state.bootstrap?.skills || []).filter(skill => !state.bootstrap?.disabledExtensions?.skills?.[skill.name]).map(skill => ({ ...skill, slug: deriveSkillSlug(skill) })),
+      mcpServers: (state.bootstrap?.mcpServers || []).filter(server => !state.bootstrap?.disabledExtensions?.mcp?.[server.name]), tools: state.slashCatalog.tools || [],
     }
     const prefixes = [
       ...catalog.skills.flatMap(skill => [`/skill ${skill.slug}`, `/skill ${skill.name}`]),
@@ -2602,6 +2624,7 @@ function applyStaticLocale() {
     els.drawerStatus.textContent = t('drawer.ready')
   }
   updateLocaleControls()
+  settingsPreferences?.renderLocale()
   renderProviderFormNote()
   renderSkillFormNote()
   renderMcpFieldState()
@@ -2614,6 +2637,7 @@ function setLocale(locale) {
   state.locale = locale === 'en' ? 'en' : 'zh'
   persistLocale()
   applyStaticLocale()
+  updateSettingsHeading()
   featurePanels?.localize()
   window.dispatchEvent(new Event('opencowork:locale-changed'))
   renderAll()
@@ -2660,10 +2684,8 @@ function renderPaneState() {
   if (els.sessionOverviewLaunchButton) {
     els.sessionOverviewLaunchButton.disabled = !hasOverview
     els.sessionOverviewLaunchButton.classList.toggle('is-active', hasOverview && !overviewCollapsed)
-    const messageCount = buildVisibleMessages().length
-    els.sessionOverviewLaunchButton.textContent = messageCount
-      ? `${t('session.drawerKicker')} · ${messageCount}`
-      : t('session.drawerKicker')
+    els.sessionOverviewLaunchButton.setAttribute('aria-expanded', String(hasOverview && !overviewCollapsed))
+    els.sessionOverviewLaunchButton.textContent = t('session.drawerKicker')
     els.sessionOverviewLaunchButton.title = els.sessionOverviewMeta?.textContent || t('session.drawerTitle')
   }
 
@@ -3163,40 +3185,71 @@ function eventBody(event) {
   }
 }
 
+let memoryLibrary, settingsPreferences, selectDefaultProject
+const providerResults = new Map()
+const turnOptions = new Map()
+const conversationOptions = () => turnOptions.get(state.currentSessionId || 'draft') || {}
+function chooseConversationOption(key, value) {
+  const id = state.currentSessionId || 'draft'
+  turnOptions.set(id, { ...conversationOptions(), [key]: value || null })
+  renderComposerSettings()
+}
 // RENDER
+let settingsReturnView = 'chat'
 function setView(view) {
-  if (!['chat', 'history', 'settings', 'schedules'].includes(view)) return
+  if (!['chat', 'history', 'settings', 'schedules', 'memory'].includes(view)) return
+  const enteringSettings = view === 'settings' && state.currentView !== 'settings'
+  if (enteringSettings) settingsReturnView = state.currentView
   state.currentView = view
+  els.body.classList.toggle('show-settings', view === 'settings')
   els.chatView.classList.toggle('is-hidden', view !== 'chat')
   els.historyView.classList.toggle('is-hidden', view !== 'history')
   els.settingsView.classList.toggle('is-hidden', view !== 'settings')
   document.querySelector('#schedules-view').classList.toggle('is-hidden', view !== 'schedules')
   if (view === 'schedules') schedulesPage?.refresh()
+  document.querySelector('#memory-view').classList.toggle('is-hidden', view !== 'memory')
+  if (view === 'memory') { void loadMemoryData(); memoryLibrary?.refresh() }
+  if (enteringSettings) {
+    settingsPreferences?.refresh()
+    document.querySelector('#settings-section-title').focus({ preventScroll: true })
+  }
+  document.querySelector('.sidebar-section').hidden = view !== 'chat' && view !== 'history'
   els.navButtons.forEach((button) => {
-    button.classList.toggle('is-active', button.dataset.view === view)
+    const active = button.dataset.view === view
+    button.classList.toggle('is-active', active)
+    if (active) button.setAttribute('aria-current', 'page')
+    else button.removeAttribute('aria-current')
   })
 }
 
+function updateSettingsHeading() {
+  document.querySelector('#settings-section-title').textContent = t('settings.tab.' + state.settingsTab)
+}
+function returnFromSettings() {
+  setView(settingsReturnView)
+  els.navButtons.find(button => button.dataset.view === settingsReturnView)?.focus({ preventScroll: true })
+}
 function setSettingsTab(tab) {
+  const requested = tab
+  if (['skills', 'mcp', 'acp'].includes(tab)) tab = 'extensions'
+  if (tab !== state.settingsTab) document.querySelector('.settings-pages').scrollTop = 0
   state.settingsTab = tab
+  updateSettingsHeading()
   els.settingsTabs.forEach((button) => {
-    button.classList.toggle('is-active', button.dataset.settingsTab === tab)
+    const active = button.dataset.settingsTab === tab
+    button.classList.toggle('is-active', active)
     button.setAttribute('role', 'tab')
-    button.setAttribute('aria-selected', String(button.dataset.settingsTab === tab))
-    button.setAttribute('aria-controls', `settings-${button.dataset.settingsTab}-panel`)
-    button.tabIndex = button.dataset.settingsTab === tab ? 0 : -1
+    button.setAttribute('aria-selected', String(active))
+    button.setAttribute('aria-controls', 'settings-' + button.dataset.settingsTab + '-panel')
+    button.tabIndex = active ? 0 : -1
+    const panel = document.querySelector('#settings-' + button.dataset.settingsTab + '-panel')
+    button.id = 'settings-tab-' + button.dataset.settingsTab
+    panel.setAttribute('role', 'tabpanel')
+    panel.setAttribute('aria-labelledby', button.id)
+    panel.classList.toggle('is-hidden', !active)
   })
-  els.settingsProviderPanel.classList.toggle('is-hidden', tab !== 'provider')
-  els.settingsPermissionPanel.classList.toggle('is-hidden', tab !== 'permission')
-  els.settingsSkillsPanel.classList.toggle('is-hidden', tab !== 'skills')
-  els.settingsMcpPanel.classList.toggle('is-hidden', tab !== 'mcp')
-  els.settingsMemoryPanel.classList.toggle('is-hidden', tab !== 'memory')
-  els.settingsAcpPanel.classList.toggle('is-hidden', tab !== 'acp')
-  els.settingsEnvironmentPanel.classList.toggle('is-hidden', tab !== 'environment')
-  if (tab === 'memory') {
-    void loadMemoryData()
-    memoryLibrary.refresh()
-  }
+  if (requested === 'acp') openDrawer('remote')
+  if (requested === 'mcp' || requested === 'skills') document.querySelector('#settings-' + requested + '-panel').scrollIntoView({ block: 'nearest' })
 }
 
 function setDrawerMode(mode) {
@@ -3209,6 +3262,10 @@ function setDrawerMode(mode) {
     skill: state.selectedSkillDetail
       ? t('drawer.editSkill', { name: state.selectedSkillDetail.name })
       : t('drawer.createSkill'),
+    remote: t('settings.remoteChannels'),
+    goals: t('settings.editGoals'),
+    memoryHelp: t('settings.memoryHelp'),
+    memoryNew: t('memory.addNote'),
     mcp: state.selectedMcpName
       ? t('drawer.editMcp', { name: state.selectedMcpName })
       : t('drawer.createMcp'),
@@ -3218,14 +3275,30 @@ function setDrawerMode(mode) {
   els.drawerChannelPanel.classList.toggle('is-hidden', mode !== 'channel')
   els.drawerSkillPanel.classList.toggle('is-hidden', mode !== 'skill')
   els.drawerMcpPanel.classList.toggle('is-hidden', mode !== 'mcp')
+  document.querySelector('#drawer-remote-panel').classList.toggle('is-hidden', mode !== 'remote')
+  document.querySelector('#drawer-goals-panel').classList.toggle('is-hidden', mode !== 'goals')
+  document.querySelector('#drawer-memory-new-panel').classList.toggle('is-hidden', mode !== 'memoryNew')
+  document.querySelector('#drawer-memory-help').classList.toggle('is-hidden', mode !== 'memoryHelp')
 }
 
+let drawerSnapshot = null
+let drawerOpener = null
+const desktopShell = document.querySelector(".desktop-shell")
+function drawerValues() {
+  const form = els.settingsDrawer.querySelector('.drawer-panel:not(.is-hidden) form')
+  return form ? JSON.stringify(Array.from(form.querySelectorAll('input, textarea, select'), control =>
+    ['checkbox', 'radio'].includes(control.type) ? control.checked : control.value
+  )) : null
+}
 function openDrawer(mode) {
+  if (els.settingsDrawer.classList.contains('is-hidden')) drawerOpener = document.activeElement
   setDrawerMode(mode)
+  drawerSnapshot = drawerValues()
   els.body.classList.add('is-drawer-open')
   els.drawerOverlay.classList.remove('is-hidden')
   els.settingsDrawer.classList.remove('is-hidden')
   els.settingsDrawer.setAttribute('aria-hidden', 'false')
+  desktopShell.inert = true
   setDrawerStatus(t('drawer.ready'))
   queueMicrotask(() => {
     if (mode === 'provider') {
@@ -3244,17 +3317,25 @@ function openDrawer(mode) {
       els.skillName.focus()
       return
     }
-    if (mode === 'mcp') {
-      els.mcpName.focus()
-    }
+    if (mode === 'mcp') els.mcpName.focus()
+    else if (mode === 'memoryNew') els.memoryRememberContent.focus()
+    else if (mode === 'goals') document.querySelector('#memory-goals-form textarea').focus()
+    else els.closeDrawerButton.focus()
   })
 }
 
 function closeDrawer() {
+  if (drawerSnapshot !== null && drawerSnapshot !== drawerValues() && !window.confirm(state.locale === 'zh' ? '放弃未保存的修改？' : 'Discard unsaved changes?')) return
+  drawerSnapshot = null
   els.body.classList.remove('is-drawer-open')
   els.drawerOverlay.classList.add('is-hidden')
   els.settingsDrawer.classList.add('is-hidden')
+  desktopShell.inert = false
   els.settingsDrawer.setAttribute('aria-hidden', 'true')
+  if (drawerOpener?.isConnected && drawerOpener !== document.body && drawerOpener.getClientRects().length) drawerOpener.focus()
+  else if (state.drawerMode === 'memoryNew') document.querySelector('#memory-add-button').focus()
+  else if (state.currentView === 'settings') document.querySelector('#settings-section-title').focus()
+  drawerOpener = null
 }
 
 function toggleSidebar() {
@@ -3327,6 +3408,11 @@ function workspaceRemoveButton(entry) {
     event.preventDefault(); event.stopPropagation(); button.disabled = true
     try {
       state.workspaceEntries = await request(`/api/workspaces/${encodeURIComponent(entry.id)}`, { method: 'DELETE' })
+      if (entry.id === localStorage.getItem('opencowork-default-workspace-id')) {
+        localStorage.removeItem('opencowork-default-workspace-id')
+        localStorage.removeItem('opencowork-default-workspace-path')
+        document.querySelector('#default-project-path').textContent = state.bootstrap.cwd
+      }
       renderSidebarSessions(); window.dispatchEvent(new Event('opencowork:workspaces-changed'))
       setComposerStatus(state.locale === 'zh' ? '已从最近工作区移除，文件和历史会话保留。' : 'Removed from recent workspaces. Files and conversations are kept.')
     } catch (error) { button.disabled = false; setComposerStatus(error.message, true) }
@@ -3453,7 +3539,16 @@ function initWorkspacePicker() {
   const pathInput = document.querySelector('#workspace-directory-path'), folderList = document.querySelector('#workspace-directory-list')
   const open = document.querySelector('#workspace-directory-open'), browse = document.querySelector('#workspace-browse')
   const load = document.querySelector('#workspace-directory-load'), close = document.querySelector('#workspace-dialog-close')
-  let selectedPath = '', browseVersion = 0
+  let selectedPath = '', browseVersion = 0, choosingDefault = false
+  async function choose(path) {
+    if (!choosingDefault) return switchWorkspace(path)
+    const saved = await request('/api/workspaces/open', { method: 'POST', body: JSON.stringify({ path }) })
+    localStorage.setItem('opencowork-default-workspace-id', saved.id)
+    localStorage.setItem('opencowork-default-workspace-path', saved.path)
+    document.querySelector('#default-project-path').textContent = saved.path
+    dialog.close()
+  }
+  const select = path => { void choose(path).catch(e => { feedback.textContent = e.message }) }
   const text = (zh, en) => state.locale === 'zh' ? zh : en
   function folderButton(label, path, action) {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'workspace-folder'
@@ -3464,7 +3559,7 @@ function initWorkspacePicker() {
     recent.replaceChildren(...state.workspaceEntries.filter(w => w.path.toLowerCase().includes(filter.value.toLowerCase())).map(w => {
       const selected = workspaceKey(w.path) === workspaceKey(state.bootstrap?.cwd)
       const row = document.createElement('div'); row.className = 'workspace-recent-row'
-      row.append(folderButton(`▱ ${workspaceName(w.path)}${selected ? '  ✓' : ''}`, w.path, switchWorkspace), workspaceRemoveButton(w))
+      row.append(folderButton(`▱ ${workspaceName(w.path)}${selected ? '  ✓' : ''}`, w.path, select), workspaceRemoveButton(w))
       return row
     }))
     if (!recent.children.length) recent.textContent = text('没有匹配的工作区', 'No matching workspaces')
@@ -3481,10 +3576,11 @@ function initWorkspacePicker() {
       open.disabled = false
     } catch (error) { if (version === browseVersion) { folderList.replaceChildren(); feedback.textContent = error.message } }
   }
-  document.querySelector('#workspace-picker-button').addEventListener('click', async () => {
-    if (state.currentSessionId || state.currentSession || state.pendingTurn) return
+  async function openPicker(makeDefault = false) {
+    choosingDefault = makeDefault
+    if (!makeDefault && (state.currentSessionId || state.currentSession || state.pendingTurn)) return
     if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
-    document.querySelector('#workspace-dialog-title').textContent = text('选择工作区', 'Choose workspace')
+    document.querySelector('#workspace-dialog-title').textContent = makeDefault ? text('选择默认项目', 'Choose default project') : text('选择工作区', 'Choose workspace')
     filter.placeholder = text('搜索最近工作区', 'Search recent workspaces'); filter.setAttribute('aria-label', filter.placeholder)
     close.setAttribute('aria-label', t('common.close')); browse.textContent = text('打开文件夹…', 'Open folder…')
     load.textContent = text('读取', 'Load'); open.textContent = text('在此文件夹中工作', 'Work in this folder')
@@ -3492,7 +3588,9 @@ function initWorkspacePicker() {
     document.querySelector('#workspace-directory-browser').hidden = true
     feedback.textContent = ''; filter.value = ''; renderRecent(); dialog.showModal(); filter.focus()
     try { state.workspaceEntries = await request('/api/workspaces'); renderRecent() } catch (error) { feedback.textContent = error.message }
-  })
+  }
+  selectDefaultProject = () => openPicker(true)
+  document.querySelector('#workspace-picker-button').addEventListener('click', () => openPicker())
   close.addEventListener('click', () => dialog.close())
   dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close() } })
   filter.addEventListener('input', renderRecent)
@@ -3501,7 +3599,7 @@ function initWorkspacePicker() {
   load.addEventListener('click', () => browseDirectory(pathInput.value))
   pathInput.addEventListener('input', () => { ++browseVersion; selectedPath = ''; open.disabled = true })
   pathInput.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); void browseDirectory(pathInput.value) } })
-  open.addEventListener('click', () => { if (selectedPath) void switchWorkspace(selectedPath) })
+  open.addEventListener('click', () => { if (selectedPath) select(selectedPath) })
   const grouping = document.createElement('select'); grouping.id = 'sidebar-grouping'; grouping.className = 'sidebar-grouping'
   for (const [value, label] of [['project', '项目'], ['time', '时间']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; grouping.append(option) }
   grouping.addEventListener('change', () => { state.sidebarGrouping = grouping.value; localStorage.setItem('opencowork-sidebar-grouping', grouping.value); renderSidebarSessions() })
@@ -3510,7 +3608,7 @@ function initWorkspacePicker() {
 
 function renderComposerSettings() {
   const provider = state.bootstrap?.provider || {}
-  els.composerPermission.value = state.bootstrap?.permissionMode || 'danger-full-access'
+  els.composerPermission.value = conversationOptions().permissionMode || state.bootstrap?.permissionMode || 'danger-full-access'
   els.composerPermission.setAttribute('aria-label', t('field.permission'))
   els.composerPermission.title = permissionModeLabel(els.composerPermission.value)
   els.composerModel.setAttribute('aria-label', state.locale === 'zh' ? '选择模型' : 'Choose model')
@@ -3527,17 +3625,15 @@ function renderComposerSettings() {
   }
   const manage = document.createElement('option'); manage.value = '__configure__'; manage.textContent = state.locale === 'zh' ? '配置模型…' : 'Configure models…'; options.push(manage)
   els.composerModel.replaceChildren(...options)
-  els.composerModel.value = profiles.find(p => p.active)?.id || ''
+  els.composerModel.value = conversationOptions().providerProfileId || profiles.find(p => p.active)?.id || ''
+  const reasoning = document.querySelector('#composer-reasoning')
+  if (reasoning) reasoning.value = conversationOptions().reasoningEffort || ''
+  const defaultModel = document.querySelector('#default-provider-select')
+  defaultModel.replaceChildren(...profiles.map(profile => new Option(profile.label + ' · ' + profile.model, profile.id)))
+  defaultModel.value = profiles.find(profile => profile.active)?.id || ''
   els.composerModel.title = provider.model || t('status.modelFallback')
 }
 
-async function changeComposerSetting(select, action) {
-  if (state.sending || select.dataset.busy) return
-  select.dataset.busy = 'true'; updateComposerState()
-  try { await action(); await loadBootstrap({ allowAutoSelect: false }) }
-  catch (error) { setComposerStatus(error.message, true) }
-  finally { delete select.dataset.busy; renderComposerSettings(); updateComposerState(); els.composerInput.focus() }
-}
 
 function renderShellMeta() {
   renderWorkspacePicker()
@@ -3548,41 +3644,15 @@ function renderShellMeta() {
   els.providerPersisted.textContent = provider.persisted ? t('status.providerSaved') : t('status.providerDefault')
   els.teamMemoryState.textContent = `${state.locale === 'zh' ? '团队记忆同步' : 'Team memory sync'}：${teamMemoryLabel(state.bootstrap?.teamMemorySync)}`
   els.teamMemoryState.title = state.locale === 'zh' ? '可选的团队记忆同步服务，与模型、电脑控制的配置无关。' : 'Optional shared memory service, separate from model and computer settings.'
-  els.settingsWorkspaceChip.textContent = compactText(state.bootstrap?.cwd || '-', 40)
+  const settingsPath = state.bootstrap?.cwd || ''
+  els.settingsWorkspaceChip.textContent = settingsPath ? workspaceName(settingsPath) : ''
+  els.settingsWorkspaceChip.title = settingsPath
   if (els.localeCurrentValue) {
     els.localeCurrentValue.textContent =
       state.locale === 'zh' ? t('locale.current.zh') : t('locale.current.en')
   }
 }
 
-function renderSettingsOverview() {
-  const provider = state.bootstrap?.provider || {}
-  const skills = state.bootstrap?.skills || []
-  const mcpServers = state.bootstrap?.mcpServers || []
-  const projectSkillCount = skills.filter((skill) => isProjectLocalSkill(skill)).length
-
-  if (els.overviewProviderValue) {
-    const providerLabel = provider.model || provider.name || '-'
-    els.overviewProviderValue.textContent = compactText(providerLabel, 28)
-    els.overviewProviderValue.title = providerLabel
-    els.overviewProviderMeta.textContent = provider.persisted ? t('provider.savedState') : t('provider.defaultState')
-  }
-  if (els.overviewSkillsValue) {
-    els.overviewSkillsValue.textContent = String(skills.length)
-    els.overviewSkillsMeta.textContent = t('settings.overviewSkillsMeta', {
-      project: projectSkillCount,
-      total: skills.length,
-    })
-  }
-  if (els.overviewMcpValue) {
-    els.overviewMcpValue.textContent = String(mcpServers.length)
-    els.overviewMcpMeta.textContent = t('settings.overviewMcpMeta', { count: mcpServers.length })
-  }
-  if (els.overviewLocaleValue) {
-    els.overviewLocaleValue.textContent = state.locale === 'zh' ? t('locale.current.zh') : t('locale.current.en')
-    els.overviewLocaleMeta.textContent = t('settings.overviewLocaleMeta')
-  }
-}
 
 function currentMemoryDocuments() {
   return state.memory.overview?.documents || []
@@ -3697,83 +3767,9 @@ function renderMemoryPanel() {
   if (els.memoryGuideButton) {
     els.memoryGuideButton.classList.toggle('is-active', state.memory.guideOpen)
   }
-  renderMemoryOverview()
   renderMemoryGuide()
   renderMemoryList()
   renderMemoryEditor()
-}
-
-function renderMemoryOverview() {
-  if (!els.memoryOverviewGrid) return
-  const overview = state.memory.overview
-  els.memoryOverviewGrid.innerHTML = ''
-  if (!overview) {
-    els.memoryOverviewGrid.innerHTML = `<div class="settings-empty">${t('memory.loading')}</div>`
-    return
-  }
-
-  const sessionState = overview.activeSessionMemoryState
-  const cards = [
-    {
-      title: t('memory.docType.projectEntry'),
-      value: overview.projectNoteCount,
-      meta: t('memory.overview.projectCount', { count: overview.projectNoteCount }),
-      detail: overview.projectEntrypointPath,
-    },
-    {
-      title: t('memory.docType.teamEntry'),
-      value: overview.teamNoteCount,
-      meta: t('memory.overview.teamCount', { count: overview.teamNoteCount }),
-      detail: overview.teamEntrypointPath,
-    },
-    {
-      title: t('memory.currentSession'),
-      value: overview.activeSessionTitle || t('memory.overview.activeSessionNone'),
-      meta: sessionState
-        ? t('memory.overview.sessionState', {
-          initialized: sessionState.initialized ? 1 : 0,
-          triggered: sessionState.lastTriggeredMessageCount,
-          summarized: sessionState.lastSummarizedMessageCount,
-          tokens: sessionState.tokensAtLastExtraction,
-        })
-        : t('memory.sessionMissing'),
-      detail: overview.activeSessionMemoryPath || '-',
-    },
-    {
-      title: t('memory.relevantCandidates'),
-      value: overview.relevantCandidateCount,
-      meta: t('memory.overview.relevantCount', { count: overview.relevantCandidateCount }),
-      detail: t(sessionState?.extractionInFlight ? 'memory.inFlight' : 'memory.idle'),
-    },
-  ]
-
-  cards.forEach((card) => {
-    const node = document.createElement('article')
-    node.className = 'memory-overview-card'
-
-    const title = document.createElement('span')
-    title.className = 'memory-overview-title'
-    title.textContent = card.title
-
-    const value = document.createElement('strong')
-    value.className = 'memory-overview-value'
-    value.textContent = String(card.value)
-
-    const meta = document.createElement('span')
-    meta.className = 'memory-overview-meta'
-    meta.textContent = String(card.meta)
-
-    const detail = document.createElement('code')
-    detail.className = 'memory-overview-detail'
-    detail.textContent = compactText(String(card.detail || '-'), 76)
-    detail.title = String(card.detail || '-')
-
-    node.appendChild(title)
-    node.appendChild(value)
-    node.appendChild(meta)
-    node.appendChild(detail)
-    els.memoryOverviewGrid.appendChild(node)
-  })
 }
 
 function renderMemoryGuide() {
@@ -3889,7 +3885,7 @@ function renderMemoryList() {
   els.memoryList.innerHTML = ''
 
   if (!all.length) {
-    els.memoryList.innerHTML = `<div class="settings-empty">${t('memory.loading')}</div>`
+    els.memoryList.innerHTML = `<div class="settings-empty">${t(state.memory.loading ? 'memory.loading' : 'memory.empty')}</div>`
     return
   }
   if (!visible.length) {
@@ -3912,93 +3908,88 @@ function renderMemoryList() {
     const section = document.createElement('section')
     section.className = 'memory-group'
 
-    const sectionHeader = document.createElement('div')
-    sectionHeader.className = 'memory-group-header'
-
-    const titleBlock = document.createElement('div')
-
     const title = document.createElement('h4')
     title.textContent = memoryDocumentGroupConfig(groupKey).title
-
-    const copy = document.createElement('p')
-    copy.className = 'memory-group-copy'
-    copy.textContent = memoryDocumentGroupConfig(groupKey).copy
-
-    titleBlock.appendChild(title)
-    titleBlock.appendChild(copy)
-    sectionHeader.appendChild(titleBlock)
-    section.appendChild(sectionHeader)
-
-    documents
-      .slice()
+    section.append(title)
+    documents.slice()
       .sort((left, right) => String(left.relativePath || '').localeCompare(String(right.relativePath || '')))
-      .forEach((entry) => {
-        const card = document.createElement('article')
-        card.className = `settings-list-card${state.memory.selectedKey === memoryDocumentKey(entry) ? ' is-selected' : ''}`
-        card.addEventListener('click', async () => {
-          await selectMemoryDocument(entry)
+      .forEach(entry => {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'memory-document-row'
+        item.setAttribute('aria-pressed', String(state.memory.selectedKey === memoryDocumentKey(entry)))
+        const label = document.createElement('span')
+        label.textContent = memoryDocumentDisplayTitle(entry)
+        label.title = entry.relativePath
+        item.append(label)
+        if (!entry.exists) {
+          const hint = document.createElement('small')
+          hint.textContent = t('memory.missing')
+          item.append(hint)
+        }
+        item.addEventListener('click', async () => {
+          if (item.getAttribute('aria-pressed') === 'true' || !confirmMemoryDiscard()) return
+          const restoreFocus = document.activeElement === item
+          try {
+            await selectMemoryDocument(entry)
+            if (restoreFocus) els.memoryList.querySelector('[aria-pressed=true]')?.focus()
+          } catch (error) {
+            setMemoryEditorFeedback(error.message, true)
+          }
         })
-
-        const header = document.createElement('div')
-        header.className = 'settings-list-header'
-
-        const copyBlock = document.createElement('div')
-        copyBlock.className = 'settings-list-copy'
-
-        const heading = document.createElement('h4')
-        heading.textContent = memoryDocumentDisplayTitle(entry)
-
-        const subtitle = document.createElement('p')
-        subtitle.textContent = memoryDocumentUsageLabel(entry)
-
-        copyBlock.appendChild(heading)
-        copyBlock.appendChild(subtitle)
-        header.appendChild(copyBlock)
-        card.appendChild(header)
-
-        const meta = document.createElement('div')
-        meta.className = 'memory-doc-meta'
-
-        const path = document.createElement('span')
-        path.className = 'memory-doc-path'
-        path.textContent = entry.relativePath
-        path.title = entry.relativePath
-
-        const chips = document.createElement('div')
-        chips.className = 'settings-chip-row'
-        ;[
-          memoryDocumentTypeLabel(entry),
-          t(entry.exists ? 'memory.exists' : 'memory.missing'),
-        ].forEach((value, index) => {
-          const chip = document.createElement('span')
-          chip.className = `status-tag${index === 1 && entry.exists ? ' status-tag--accent' : ''}`
-          chip.textContent = value
-          chips.appendChild(chip)
-        })
-
-        meta.appendChild(path)
-        meta.appendChild(chips)
-        card.appendChild(meta)
-        section.appendChild(card)
+        section.append(item)
       })
 
     els.memoryList.appendChild(section)
   })
 }
 
+function confirmMemoryDiscard() {
+  return !state.memory.editing || state.memory.draftContent === state.memory.originalContent
+    || window.confirm(state.locale === 'zh' ? '放弃这篇笔记的未保存修改？' : 'Discard unsaved changes to this note?')
+}
+
+function setMemoryEditorFeedback(message, isError = false) {
+  els.memoryEditorStatus.textContent = message
+  els.memoryEditorStatus.hidden = !message
+  els.memoryEditorStatus.dataset.tone = isError ? 'error' : 'default'
+}
+
 function renderMemoryEditor() {
-  const document = state.memory.selectedDocument
-  els.memorySourceButton.hidden = !document?.sourceSession
-  const material = globalThis.document.querySelector('#memory-material-button')
-  const preview = globalThis.document.querySelector('#memory-preview-button')
-  const versions = globalThis.document.querySelector('#memory-versions-button')
-  material.hidden = !document?.sourceMaterial
-  preview.hidden = !document?.relativePath?.startsWith('wiki/')
-  versions.hidden = !document || document.scope === 'session'
+  const doc = state.memory.selectedDocument
+  const editing = Boolean(doc && state.memory.editing)
+  const edit = document.querySelector('#memory-edit-button')
+  const read = document.querySelector('#memory-document-preview')
+  const material = document.querySelector('#memory-material-button')
+  const versions = document.querySelector('#memory-versions-button')
+  els.memorySourceButton.hidden = !doc?.sourceSession
+  material.hidden = !doc?.sourceMaterial
+  versions.hidden = !doc?.exists || doc.scope === 'session'
   material.textContent = state.locale === 'zh' ? '查看资料出处' : 'View material citation'
-  preview.textContent = state.locale === 'zh' ? '预览 Wiki' : 'Preview Wiki'
   versions.textContent = state.locale === 'zh' ? '历史版本' : 'Version history'
-  if (!document) {
+  edit.hidden = !doc || editing
+  read.hidden = editing
+  els.memoryContent.hidden = !editing
+  els.memorySaveButton.hidden = !editing
+  els.memoryReloadButton.hidden = !editing
+  els.memoryDeleteButton.hidden = !editing || !doc?.exists
+  setMemoryEditorFeedback('')
+  if (!editing) {
+    const content = state.memory.originalContent
+      .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+      .replace(/<!--[^]*?-->/g, '').trim()
+    if (content) {
+      read.replaceChildren(renderMarkdown(content, {
+        locale: state.locale, onFile: openFileReference,
+        onError: error => setMemoryEditorFeedback(error.message, true),
+      }))
+    } else {
+      read.textContent = doc
+        ? (state.locale === 'zh' ? '这篇笔记还是空的。点击编辑即可补充内容。' : 'This note is empty. Choose Edit to add something.')
+        : t('memory.editorReady')
+    }
+  }
+  if (!doc) {
     els.memoryEditorTitle.textContent = t('memory.editorTitle')
     els.memoryEditorCopy.textContent = t('memory.editorCopy')
     els.memoryEditorScope.textContent = '-'
@@ -4013,27 +4004,25 @@ function renderMemoryEditor() {
     els.memoryReloadButton.disabled = true
     els.memoryDeleteButton.disabled = true
     els.memoryCopyPathButton.disabled = true
-    els.memoryEditorStatus.textContent = t('memory.editorReady')
     return
   }
 
-  els.memoryEditorTitle.textContent = memoryDocumentDisplayTitle(document)
-  els.memoryEditorCopy.textContent = memoryDocumentUsageLabel(document)
-  els.memoryEditorScope.textContent = t(`memory.scope.${document.scope}`)
-  els.memoryEditorType.textContent = memoryDocumentTypeLabel(document)
-  els.memoryEditorUsage.textContent = memoryDocumentUsageLabel(document)
-  els.memoryEditorRelativePath.textContent = document.relativePath
-  els.memoryEditorRelativePath.title = document.relativePath
-  els.memoryEditorPath.textContent = compactText(document.path, 72)
-  els.memoryEditorPath.title = document.path
-  els.memoryEditorUpdated.textContent = document.updatedAtUnixMs ? toLocaleTimestamp(document.updatedAtUnixMs) : '-'
-  els.memoryContent.value = state.memory.draftContent || ''
+  els.memoryEditorTitle.textContent = memoryDocumentDisplayTitle(doc)
+  els.memoryEditorCopy.textContent = memoryDocumentUsageLabel(doc)
+  els.memoryEditorScope.textContent = t(`memory.scope.${doc.scope}`)
+  els.memoryEditorType.textContent = memoryDocumentTypeLabel(doc)
+  els.memoryEditorUsage.textContent = memoryDocumentUsageLabel(doc)
+  els.memoryEditorRelativePath.textContent = doc.relativePath
+  els.memoryEditorRelativePath.title = doc.relativePath
+  els.memoryEditorPath.textContent = compactText(doc.path, 72)
+  els.memoryEditorPath.title = doc.path
+  els.memoryEditorUpdated.textContent = doc.updatedAtUnixMs ? toLocaleTimestamp(doc.updatedAtUnixMs) : '-'
+  if (els.memoryContent.value !== state.memory.draftContent) els.memoryContent.value = state.memory.draftContent
   els.memoryContent.disabled = false
   els.memorySaveButton.disabled = false
   els.memoryReloadButton.disabled = false
-  els.memoryDeleteButton.disabled = !document.exists
+  els.memoryDeleteButton.disabled = !doc.exists
   els.memoryCopyPathButton.disabled = false
-  els.memoryEditorStatus.textContent = document.exists ? t('memory.exists') : t('memory.missing')
 }
 
 function permissionModeLabel(value) {
@@ -4302,8 +4291,7 @@ const dialBreakdownItems = dialSectors.map(sector => {
 })
 const dialHistory = dialPanel.querySelector('.dial-history')
 const dialHistoryList = dialHistory.querySelector('ul')
-const dialPreference = localStorage.getItem('opencowork-tool-dial')
-dialPanel.hidden = dialPreference === null ? !matchMedia('(min-width: 1000px)').matches : dialPreference !== 'open'
+dialPanel.hidden = localStorage.getItem('opencowork-tool-dial') !== 'open'
 let dialCallKey = ''
 let dialRenderKey = ''
 let dialFeedback = []
@@ -4778,13 +4766,7 @@ function renderMessages() {
       rememberButton.addEventListener('click', () => {
         const sourceMessageIndex = state.currentSession?.messages?.indexOf(message) ?? -1
         if (!state.currentSessionId || sourceMessageIndex < 0) return
-        state.memory.rememberSource = { sessionId: state.currentSessionId, sourceMessageIndex, sourceText }
-        els.memoryRememberDestination.value = 'projectNote'
-        els.memoryRememberContent.value = sourceText
-        els.memoryRememberStatus.hidden = true
-        setView('settings')
-        setSettingsTab('memory')
-        els.memoryRememberContent.focus()
+        openMemoryNote(sourceText, { sessionId: state.currentSessionId, sourceMessageIndex, sourceText })
       })
       actions.appendChild(rememberButton)
     }
@@ -5218,18 +5200,13 @@ function renderProviderSummary() {
   renderProviderFormNote()
 }
 
-function renderPermissionSummary() {
-  const mode = state.bootstrap?.permissionMode || 'danger-full-access'
-  if (els.permissionSummaryValue) {
-    els.permissionSummaryValue.textContent = permissionModeLabel(mode)
-  }
-  if (els.permissionModeSelect) {
-    els.permissionModeSelect.value = mode
-  }
-}
 
 function renderProviderProfileEditor() {
   const profile = selectedProviderProfile()
+  document.querySelector('#provider-preset-field').hidden = Boolean(profile)
+  state.providerPresetKeyEnv = profile?.apiKeyEnv || null
+  document.querySelector('#provider-key-link').hidden = true
+  document.querySelector('#provider-model-options').replaceChildren()
   const runtimeProvider = state.bootstrap?.provider || {}
   const source = profile || {
     label: '',
@@ -5274,89 +5251,123 @@ function renderProviderProfileEditor() {
 
 function renderProviderProfilesList() {
   const profiles = currentProviderProfiles()
-  if (els.providerProfileCountChip) {
-    els.providerProfileCountChip.textContent = t('providerProfiles.count', {
-      visible: profiles.length,
-      total: profiles.length,
-    })
-  }
-  els.providerProfileList.innerHTML = ''
+  els.providerProfileList.replaceChildren()
+  const details = document.querySelector('#provider-profile-details')
+  details.replaceChildren()
+  details.hidden = !profiles.length
+  const onboarding = document.querySelector('#provider-onboarding')
+  const canUseProvider = profiles.some(profile => profile.hasApiKey)
+  onboarding.hidden = canUseProvider
+  onboarding.textContent = state.locale === 'zh' ? '选择供应商，填写 Key，保存后检查连接。' : 'Choose a provider, enter its key, then check the connection.'
   if (!profiles.length) {
     els.providerProfileList.innerHTML = `<div class="settings-empty">${t('providerProfiles.empty')}</div>`
     return
   }
 
-  profiles.forEach((profile) => {
-    const card = document.createElement('article')
-    card.className = `settings-list-card${state.selectedProviderProfileId === profile.id ? ' is-selected' : ''}`
-    card.addEventListener('click', () => {
+  const selected = profiles.find(profile => profile.id === state.selectedProviderProfileId) || profiles[0]
+  for (const profile of profiles) {
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.className = 'settings-list-card provider-list-item'
+    item.classList.toggle('is-selected', selected.id === profile.id)
+    item.setAttribute('aria-pressed', String(selected.id === profile.id))
+    item.append(providerStatusDot(profile), profile.label)
+    item.addEventListener('click', () => {
       state.selectedProviderProfileId = profile.id
-      renderProviderProfileEditor()
       renderProviderProfilesList()
-      openDrawer('provider')
+      els.providerProfileList.querySelector('[aria-pressed=true]')?.focus()
     })
+    els.providerProfileList.append(item)
+  }
 
-    const header = document.createElement('div')
-    header.className = 'settings-list-header'
+  const profile = selected
+  const card = document.createElement('article')
+  card.className = 'settings-list-card'
+  const header = document.createElement('div')
+  header.className = 'settings-list-header'
+  const titleBlock = document.createElement('div')
+  titleBlock.className = 'settings-list-copy'
+  const title = document.createElement('h4')
+  title.textContent = profile.label
+  const description = document.createElement('p')
+  description.textContent = profile.model
+  titleBlock.append(title, description)
 
-    const titleBlock = document.createElement('div')
-    titleBlock.className = 'settings-list-copy'
-    const title = document.createElement('h4')
-    title.textContent = profile.label
-    const description = document.createElement('p')
-    description.textContent = `${profile.model} / ${profile.name}`
-    titleBlock.appendChild(title)
-    titleBlock.appendChild(description)
+  const actions = document.createElement('div')
+  actions.className = 'page-actions'
 
-    const actions = document.createElement('div')
-    actions.className = 'page-actions'
-
-    const activateButton = document.createElement('button')
-    activateButton.type = 'button'
-    activateButton.className = 'ghost-button'
-    activateButton.textContent = profile.active ? t('providerProfiles.active') : t('providerProfiles.activateButton')
-    activateButton.disabled = profile.active
-    activateButton.addEventListener('click', async (event) => {
-      event.stopPropagation()
-      await activateProviderProfile(profile.id)
-    })
-
-    const editButton = document.createElement('button')
-    editButton.type = 'button'
-    editButton.className = 'ghost-button'
-    editButton.textContent = t('common.edit')
-    editButton.addEventListener('click', (event) => {
-      event.stopPropagation()
-      state.selectedProviderProfileId = profile.id
-      renderProviderProfileEditor()
-      renderProviderProfilesList()
-      openDrawer('provider')
-    })
-
-    actions.appendChild(activateButton)
-    actions.appendChild(editButton)
-    header.appendChild(titleBlock)
-    header.appendChild(actions)
-
-    const meta = document.createElement('div')
-    meta.className = 'settings-chip-row'
-    ;[
-      profile.active ? t('providerProfiles.active') : t('providerProfiles.runtime'),
-      compactText(profile.baseUrl, 32),
-      `${profile.timeoutMs} ms`,
-    ]
-      .filter(Boolean)
-      .forEach((value, index) => {
-        const chip = document.createElement('span')
-        chip.className = `status-tag${index === 0 && profile.active ? ' status-tag--accent' : ''}`
-        chip.textContent = value
-        meta.appendChild(chip)
-      })
-
-    card.appendChild(header)
-    card.appendChild(meta)
-    els.providerProfileList.appendChild(card)
+  const activateButton = document.createElement('button')
+  activateButton.type = 'button'
+  activateButton.className = 'ghost-button'
+  activateButton.textContent = profile.active ? t('providerProfiles.active') : t('providerProfiles.activateButton')
+  activateButton.disabled = profile.active
+  activateButton.addEventListener('click', async (event) => {
+    event.stopPropagation()
+    try { await activateProviderProfile(profile.id) } catch (error) { showSettingsSave(error) }
   })
+
+  const editButton = document.createElement('button')
+  editButton.type = 'button'
+  editButton.className = 'ghost-button'
+  editButton.textContent = t('common.edit')
+  editButton.addEventListener('click', (event) => {
+    event.stopPropagation()
+    state.selectedProviderProfileId = profile.id
+    renderProviderProfileEditor()
+    openDrawer('provider')
+  })
+
+  if (!profile.active) actions.append(activateButton)
+  actions.append(editButton)
+  const capability = providerChecks(profile)
+  const check = document.createElement('button')
+  check.type = 'button'; check.className = 'ghost-button'
+  check.textContent = state.locale === 'zh' ? '检查连接' : 'Check connection'
+  check.addEventListener('click', async event => {
+    event.stopPropagation()
+    check.disabled = true
+    check.setAttribute('aria-busy', 'true')
+    try {
+      const data = await request('/api/provider-probe', { method: 'POST', body: JSON.stringify({ id: profile.id }) })
+      providerResults.set(profile.id, data)
+    } catch (error) { providerResults.set(profile.id, { error: error.message }) }
+    finally { check.disabled = false; check.removeAttribute('aria-busy'); renderProviderProfilesList() }
+  })
+  actions.append(check)
+  header.appendChild(titleBlock)
+  header.appendChild(actions)
+
+  const meta = document.createElement('div')
+  meta.className = 'settings-chip-row'
+  ;[
+    profile.active ? t('providerProfiles.active') : t('providerProfiles.runtime'),
+    compactText(profile.baseUrl, 32),
+    `${profile.timeoutMs} ms`,
+  ]
+    .filter(Boolean)
+    .forEach((value, index) => {
+      const chip = document.createElement('span')
+      chip.className = `status-tag${index === 0 && profile.active ? ' status-tag--accent' : ''}`
+      chip.textContent = value
+      meta.appendChild(chip)
+    })
+
+  card.appendChild(header)
+  card.append(capability.row)
+  card.appendChild(meta)
+  details.append(card)
+}
+
+function providerStatusDot(profile) {
+  const verification = providerResults.get(profile.id)
+  const connection = verification?.checks?.find(item => item.kind === 'connection')
+  const dot = document.createElement('span')
+  dot.className = 'provider-dot'
+  dot.dataset.status = connection?.status || (verification?.error ? 'failed' : 'unknown')
+  dot.title = dot.dataset.status === 'verified' ? (state.locale === 'zh' ? '可用' : 'Available')
+    : dot.dataset.status === 'failed' ? (state.locale === 'zh' ? '检查失败' : 'Check failed')
+    : (state.locale === 'zh' ? '尚未验证' : 'Unchecked')
+  return dot
 }
 
 function renderSkillEditor() {
@@ -5428,6 +5439,34 @@ function renderSkillEditor() {
   renderSkillFormNote()
 }
 
+function extensionToggle(kind, name) {
+  const label = document.createElement('label')
+  label.className = 'toggle-chip'
+  const control = document.createElement('input')
+  control.type = 'checkbox'
+  const description = state.locale === 'zh' ? '启用' : 'Enabled'
+  control.setAttribute('aria-label', description + ' ' + name)
+  const groups = state.bootstrap.disabledExtensions ??= {}
+  const disabled = groups[kind] ??= {}
+  control.checked = !disabled[name]
+  label.append(control, description)
+  label.addEventListener('click', event => event.stopPropagation())
+  control.addEventListener('change', async () => {
+    control.disabled = true
+    const enabled = control.checked
+    try {
+      await request('/api/settings-extension', { method: 'POST', body: JSON.stringify({ kind, name, enabled }) })
+      if (enabled) delete disabled[name]
+      else disabled[name] = true
+    } catch (error) {
+      control.checked = !enabled
+      label.title = error.message
+      setComposerStatus(error.message, true)
+    } finally { control.disabled = false }
+  })
+  return label
+}
+
 function renderSkillsList() {
   const skills = [...(state.bootstrap?.skills || [])].sort((left, right) => {
     const leftLocal = isProjectLocalSkill(left) ? 0 : 1
@@ -5496,7 +5535,7 @@ function renderSkillsList() {
       openDrawer('skill')
     })
 
-    actions.appendChild(editButton)
+    actions.append(extensionToggle('skills', skill.name), editButton)
     header.appendChild(titleBlock)
     header.appendChild(actions)
 
@@ -5552,6 +5591,24 @@ function renderMcpEditor() {
 }
 
 function renderMcpList() {
+  const templates = document.querySelector('#mcp-preset-cards')
+  templates.replaceChildren()
+  for (const [value, zh, en] of [
+    ['stdio-node', '本地 Node 服务', 'Local Node service'],
+    ['http-bearer', 'HTTP 服务', 'HTTP service'],
+    ['sse-readonly', 'SSE 服务', 'SSE service'],
+  ]) {
+    const control = document.createElement('button')
+    control.type = 'button'
+    control.className = 'ghost-button'
+    control.textContent = state.locale === 'zh' ? zh : en
+    control.addEventListener('click', () => {
+      newMcp()
+      els.mcpPreset.value = value
+      applySelectedMcpPreset()
+    })
+    templates.append(control)
+  }
   const servers = [...(state.bootstrap?.mcpServers || [])].sort((left, right) =>
     String(left.name || '').localeCompare(String(right.name || ''))
   )
@@ -5617,7 +5674,7 @@ function renderMcpList() {
       openDrawer('mcp')
     })
 
-    actions.appendChild(editButton)
+    actions.append(extensionToggle('mcp', server.name), editButton)
     header.appendChild(titleBlock)
     header.appendChild(actions)
 
@@ -5939,10 +5996,8 @@ function renderAll() {
   renderPaneState()
   renderHistoryList()
   renderProviderSummary()
-  renderPermissionSummary()
   renderProviderProfileEditor()
   renderProviderProfilesList()
-  renderSettingsOverview()
   renderProjectPaths()
   renderSkillEditor()
   renderSkillsList()
@@ -5958,7 +6013,7 @@ function renderAll() {
 // DATA
 async function loadMemoryData({ preserveSelection = true } = {}) {
   state.memory.loading = true
-  if (state.settingsTab === 'memory') {
+  if (state.currentView === 'memory') {
     renderMemoryPanel()
   }
   const suffix = state.currentSessionId ? `?sessionId=${encodeURIComponent(state.currentSessionId)}` : ''
@@ -5973,32 +6028,36 @@ async function loadMemoryData({ preserveSelection = true } = {}) {
       : null
     const nextSelection =
       existingSelection
-      || documents.find((document) => document.scope === 'session')
       || documents.find((document) => document.scope === 'project' && document.kind === 'entrypoint')
+      || documents.find((document) => document.exists)
       || documents[0]
       || null
 
     if (nextSelection) {
-      await selectMemoryDocument(nextSelection, { preserveDraft: false, skipRender: true })
+      if (!state.memory.editing || memoryDocumentKey(nextSelection) !== state.memory.selectedKey) {
+        await selectMemoryDocument(nextSelection, { skipRender: true })
+      }
     } else {
       state.memory.selectedKey = null
       state.memory.selectedDocument = null
       state.memory.draftContent = ''
+      state.memory.originalContent = ''
+      state.memory.editing = false
     }
   } catch (error) {
     setComposerStatus(error.message || t('memory.loading'), true)
   } finally {
     state.memory.loading = false
-    if (state.settingsTab === 'memory') {
+    if (state.currentView === 'memory') {
       renderMemoryPanel()
-      memoryLibrary.refreshWiki()
+      memoryLibrary?.refreshWiki()
       const query = state.memory.search.trim().toLowerCase()
       if (query) void searchMemoryDocuments(query)
     }
   }
 }
 
-async function selectMemoryDocument(document, { preserveDraft = false, skipRender = false } = {}) {
+async function selectMemoryDocument(document, { skipRender = false } = {}) {
   if (!document) return
   const response = await request('/api/memory/read', {
     method: 'POST',
@@ -6011,7 +6070,9 @@ async function selectMemoryDocument(document, { preserveDraft = false, skipRende
   state.memory.selectedKey = memoryDocumentKey(response.document)
   state.memory.selectedDocument = response.document
   state.memory.revision = response.revision || ''
-  state.memory.draftContent = preserveDraft ? state.memory.draftContent : response.content || ''
+  state.memory.originalContent = response.content || ''
+  state.memory.draftContent = state.memory.originalContent
+  state.memory.editing = false
   if (!skipRender) {
     renderMemoryPanel()
   }
@@ -6043,6 +6104,7 @@ function refreshTeamMemorySync() {
 
 async function loadBootstrap({ allowAutoSelect = false } = {}) {
   state.bootstrap = await request('/api/bootstrap')
+  document.querySelector('#default-project-path').textContent = localStorage.getItem('opencowork-default-workspace-path') || state.bootstrap.cwd || ''
   window.dispatchEvent(new Event('opencowork:bootstrap-loaded'))
   refreshTeamMemorySync()
   if (state.sending) {
@@ -6099,7 +6161,7 @@ async function loadBootstrap({ allowAutoSelect = false } = {}) {
   }
 
   renderAll()
-  if (state.settingsTab === 'memory') {
+  if (state.currentView === 'memory') {
     await loadMemoryData()
   }
   if (!state.currentSessionId) {
@@ -6127,7 +6189,7 @@ async function loadSession(sessionId, rerender = true) {
   }
   restoreComposerDraft(sessionId)
   if (rerender) renderAll()
-  if (state.settingsTab === 'memory') {
+  if (state.currentView === 'memory') {
     await loadMemoryData()
   }
 }
@@ -6152,8 +6214,8 @@ async function submitChat(event) {
       if (/^\/(skill|mcp|tool)\s+/.test(input)) await ensureSlashCatalogLoaded()
       if (state.sending || state.workspaceSwitching || state.currentSessionId !== previousDraftSessionId || els.composerInput.value.trim() !== input) return
       const task = resolveSlashInvocation(input, {
-        skills: (state.bootstrap?.skills || []).map(skill => ({ ...skill, slug: deriveSkillSlug(skill) })),
-        mcpServers: state.bootstrap?.mcpServers || [], tools: state.slashCatalog.tools || [],
+        skills: (state.bootstrap?.skills || []).filter(skill => !state.bootstrap?.disabledExtensions?.skills?.[skill.name]).map(skill => ({ ...skill, slug: deriveSkillSlug(skill) })),
+        mcpServers: (state.bootstrap?.mcpServers || []).filter(server => !state.bootstrap?.disabledExtensions?.mcp?.[server.name]), tools: state.slashCatalog.tools || [],
       })
       if (task) input = task
       else { await executeSlashInput(input); return }
@@ -6187,6 +6249,7 @@ async function submitChat(event) {
         sessionId: state.currentSessionId,
         input,
         references: featurePanels?.references() || [],
+        ...conversationOptions(),
         ...featurePanels?.requestExtras(input),
         model: state.bootstrap?.provider?.model || undefined,
       }),
@@ -6195,6 +6258,10 @@ async function submitChat(event) {
     const response = await readChatStream(stream, (message) => {
       if (message.type === 'started') {
         state.activeTurnId = message.turn_id
+        if (!state.currentSessionId && turnOptions.has('draft')) {
+          turnOptions.set(message.session_id, turnOptions.get('draft'))
+          turnOptions.delete('draft')
+        }
         state.currentSessionId = message.session_id
         updateComposerState()
       } else if (message.type === 'event' && state.pendingTurn) {
@@ -6346,6 +6413,21 @@ async function refreshMemory() {
   setComposerStatus(t('common.refresh'))
 }
 
+function openMemoryNote(content = '', source = null) {
+  if (!confirmMemoryDiscard()) return
+  state.memory.editing = false
+  state.memory.draftContent = state.memory.originalContent
+  state.memory.rememberSource = source
+  els.memoryRememberDestination.value = 'projectNote'
+  els.memoryRememberContent.value = content
+  els.memoryCreatePath.value = ''
+  document.querySelector('#memory-named-options').open = false
+  els.memoryRememberStatus.hidden = true
+  if (state.currentView !== 'memory') setView('memory')
+  memoryLibrary?.select('notes')
+  openDrawer('memoryNew')
+}
+
 async function rememberFromSettings(event) {
   event.preventDefault()
   const content = els.memoryRememberContent.value.trim()
@@ -6355,8 +6437,8 @@ async function rememberFromSettings(event) {
   const button = form.querySelector('button[type="submit"]')
   const status = els.memoryRememberStatus
   button.disabled = true
-  status.hidden = false
-  status.textContent = t('memory.loading')
+  status.hidden = true
+  setDrawerStatus(t('memory.loading'))
   try {
     const source = destination === 'projectNote' ? state.memory.rememberSource : null
     const { document: saved } = await request('/api/memory/remember', {
@@ -6375,10 +6457,13 @@ async function rememberFromSettings(event) {
       projectFixed: 'memory.rememberFixed',
       personal: 'memory.rememberPersonal',
     }[destination]
-    status.textContent = `${t('memory.saved')} ${t(usage)} · ${saved.path}`
+    status.textContent = t('memory.saved') + ' ' + t(usage)
+    status.hidden = false
     await loadMemoryData()
+    drawerSnapshot = drawerValues()
+    closeDrawer()
   } catch (error) {
-    status.textContent = error.message
+    setDrawerStatus(error.message, true)
   } finally {
     button.disabled = false
   }
@@ -6415,10 +6500,11 @@ async function createMemoryDocument() {
         relativePath,
         sessionId: null,
         expectedRevision: '',
-        content: `# ${relativePath.split('/').pop().replace(/\.[^.]+$/, '')}\n\n`,
+        content: els.memoryRememberContent.value.trim(),
       }),
     })
     els.memoryCreatePath.value = ''
+    els.memoryRememberContent.value = ''
     await loadMemoryData({ preserveSelection: false })
     const next = currentMemoryDocuments().find((document) =>
       document.scope === els.memoryCreateScope.value && document.relativePath === relativePath.replace(/\\/g, '/')
@@ -6426,9 +6512,12 @@ async function createMemoryDocument() {
     if (next) {
       await selectMemoryDocument(next)
     }
-    setComposerStatus(t('memory.created'))
+    els.memoryRememberStatus.hidden = false
+    els.memoryRememberStatus.textContent = t('memory.created')
+    drawerSnapshot = drawerValues()
+    closeDrawer()
   } catch (error) {
-    setComposerStatus(error.message || t('memory.create'), true)
+    setDrawerStatus(error.message || t('memory.create'), true)
   }
 }
 
@@ -6452,29 +6541,26 @@ async function saveMemoryDocument() {
     state.memory.selectedKey = memoryDocumentKey(response.document)
     state.memory.selectedDocument = response.document
     state.memory.revision = response.revision || ''
-    state.memory.draftContent = response.content || ''
+    state.memory.originalContent = response.content || ''
+    state.memory.draftContent = state.memory.originalContent
+    state.memory.editing = false
     await loadBootstrap({ allowAutoSelect: false })
-    if (state.settingsTab === 'memory') {
+    if (state.currentView === 'memory') {
       await loadMemoryData({ preserveSelection: true })
     }
-    setComposerStatus(t('memory.saved'))
+    setMemoryEditorFeedback(t('memory.saved'))
+    globalThis.document.querySelector('#memory-edit-button').focus()
   } catch (error) {
-    setComposerStatus(error.message || t('memory.save'), true)
+    setMemoryEditorFeedback(error.message || t('memory.save'), true)
   }
 }
 
-async function reloadMemoryDocument() {
-  const document = state.memory.selectedDocument
-  if (!document) {
-    setComposerStatus(t('memory.selectFirst'), true)
-    return
-  }
-  try {
-    await selectMemoryDocument(document)
-    setComposerStatus(t('memory.reloaded'))
-  } catch (error) {
-    setComposerStatus(error.message || t('memory.reload'), true)
-  }
+function cancelMemoryEdit() {
+  if (!confirmMemoryDiscard()) return
+  state.memory.draftContent = state.memory.originalContent
+  state.memory.editing = false
+  renderMemoryEditor()
+  document.querySelector('#memory-edit-button').focus()
 }
 
 async function deleteMemoryDocumentAction() {
@@ -6636,8 +6722,8 @@ async function executeSlashInput(rawInput) {
           state.memory.selectedKey = memoryDocumentKey(response.memory)
           state.memory.search = ''
           state.memory.filter = 'all'
-          setView('settings')
-          setSettingsTab('memory')
+          setView('memory')
+          memoryLibrary?.select('notes')
           openBlockViewer({ title: response.title, content: response.output })
           return true
         }
@@ -6688,8 +6774,8 @@ async function executeSlashInput(rawInput) {
       return true
     case 'memory':
       finishSlash('slash.executed', { command: input })
-      setView('settings')
-      setSettingsTab('memory')
+      setView('memory')
+      memoryLibrary?.select('notes')
       return true
     case 'acp':
       finishSlash('slash.executed', { command: input })
@@ -6812,11 +6898,6 @@ async function submitProvider(event) {
     els.providerModel.focus()
     return
   }
-  if (!els.providerName.value.trim()) {
-    setDrawerStatus(t('errors.providerNameRequired'), true)
-    els.providerName.focus()
-    return
-  }
   if (!els.providerBaseUrl.value.trim()) {
     setDrawerStatus(t('errors.providerBaseUrlRequired'), true)
     els.providerBaseUrl.focus()
@@ -6829,7 +6910,7 @@ async function submitProvider(event) {
         id: state.selectedProviderProfileId,
         label: els.providerProfileLabel.value.trim(),
         model: els.providerModel.value.trim(),
-        name: els.providerName.value.trim(),
+        name: els.providerName.value.trim() || els.providerProfileLabel.value.trim(),
         apiKey: els.providerApiKey.value.trim() || null,
         clearApiKey: Boolean(els.providerClearApiKey?.checked),
         baseUrl: els.providerBaseUrl.value.trim(),
@@ -6844,6 +6925,7 @@ async function submitProvider(event) {
           requiresReasoningContent: els.providerReasoningReplay.checked,
         },
         maxRetries: Math.max(0, Math.min(5, Math.trunc(Number(els.providerMaxRetries.value || 2)))),
+        apiKeyEnv: state.providerPresetKeyEnv || null,
         activate: Boolean(els.providerProfileActivate.checked),
       }),
     })
@@ -6859,6 +6941,7 @@ async function submitProvider(event) {
       || state.selectedProviderProfileId
     renderProviderProfileEditor()
     renderProviderProfilesList()
+    drawerSnapshot = drawerValues()
     setDrawerStatus(t('providerProfiles.saved'))
   } catch (error) {
     setDrawerStatus(error.message || t('providerProfiles.save'), true)
@@ -6866,6 +6949,11 @@ async function submitProvider(event) {
 }
 
 function newProviderProfile() {
+  state.providerPresetKeyEnv = null
+  document.querySelector('#provider-preset-field').hidden = false
+  document.querySelector('#provider-preset').value = ''
+  document.querySelector('#provider-key-link').hidden = true
+  document.querySelector('#provider-model-options').replaceChildren()
   state.selectedProviderProfileId = null
   setSettingsTab('provider')
   renderProviderProfileEditor()
@@ -6878,21 +6966,6 @@ function resetProvider() {
   setDrawerStatus(t('common.reset'))
 }
 
-async function savePermissionMode() {
-  try {
-    await request('/api/permission', {
-      method: 'POST',
-      body: JSON.stringify({
-        permissionMode: els.permissionModeSelect.value,
-      }),
-    })
-    await loadBootstrap({ allowAutoSelect: false })
-    setComposerStatus(t('permission.saved'))
-  } catch (error) {
-    setComposerStatus(error.message || t('permission.save'), true)
-  }
-}
-
 async function activateProviderProfile(profileId) {
   try {
     await request(`/api/provider-profiles/${encodeURIComponent(profileId)}/activate`, {
@@ -6902,7 +6975,9 @@ async function activateProviderProfile(profileId) {
     state.selectedProviderProfileId = profileId
     setComposerStatus(t('providerProfiles.activated'))
   } catch (error) {
+    renderComposerSettings()
     setComposerStatus(error.message || t('providerProfiles.activateButton'), true)
+    throw error
   }
 }
 
@@ -7168,6 +7243,7 @@ async function saveAcpSettings({ source = 'defaults' } = {}) {
       setDrawerStatus(t('acp.channelSaved'))
       setComposerStatus(t('acp.channelSaved'))
       renderAcpChannelEditor(overview.settings || {})
+      drawerSnapshot = drawerValues()
     } else {
       setComposerStatus(t('acp.defaultsSaved'))
     }
@@ -7254,7 +7330,12 @@ els.sessionCopyIdButton.addEventListener('click', copyCurrentSessionId)
 els.localeToggleButton.addEventListener('click', toggleLocale)
 els.sessionOverviewLaunchButton.addEventListener('click', () => togglePane('overview'))
 els.utilityLaunchButton.addEventListener('click', () => togglePane('utility'))
-els.sessionOverviewToggle.addEventListener('click', () => togglePane('overview'))
+function closeSessionOverview() {
+  if (state.paneState.overview) return
+  togglePane('overview')
+  els.sessionOverviewLaunchButton.focus({ preventScroll: true })
+}
+els.sessionOverviewToggle.addEventListener('click', closeSessionOverview)
 els.utilityDrawerToggle.addEventListener('click', () => togglePane('utility'))
 els.workspacePaneToggle.addEventListener('click', () => togglePane('workspace'))
 els.activityPaneToggle.addEventListener('click', () => togglePane('activity'))
@@ -7395,64 +7476,42 @@ els.memoryScopeFilter.addEventListener('change', (event) => {
   renderMemoryList()
 })
 els.memoryGuideButton.addEventListener('click', () => {
-  state.memory.guideOpen = !state.memory.guideOpen
-  renderMemoryPanel()
+  state.memory.guideOpen = true
+  renderMemoryGuide()
+  openDrawer('memoryHelp')
 })
 els.settingsTabs.forEach((button) => {
   button.addEventListener('click', () => setSettingsTab(button.dataset.settingsTab))
   button.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     const tabs = els.settingsTabs, index = tabs.indexOf(button)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + tabs.length) % tabs.length
     setSettingsTab(tabs[next].dataset.settingsTab)
     tabs[next].focus()
   })
 })
-els.headerNewSkillButton.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('skills')
-  newSkill()
-})
-els.headerNewMcpButton.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('mcp')
-  newMcp()
-})
 els.newProviderProfileButton.addEventListener('click', newProviderProfile)
-els.openProviderDrawerButton.addEventListener('click', () => {
-  state.selectedProviderProfileId = state.bootstrap?.activeProviderProfileId || null
-  setSettingsTab('provider')
-  renderProviderProfileEditor()
-  renderProviderProfilesList()
-  openDrawer('provider')
-})
-els.savePermissionButton.addEventListener('click', savePermissionMode)
-els.composerPermission.addEventListener('change', () => changeComposerSetting(els.composerPermission, () => request('/api/permission', { method: 'POST', body: JSON.stringify({ permissionMode: els.composerPermission.value }) })))
+els.composerPermission.addEventListener('change', () => chooseConversationOption('permissionMode', els.composerPermission.value))
 els.composerModel.addEventListener('change', () => {
   const id = els.composerModel.value
   if (id === '__configure__') { renderComposerSettings(); setView('settings'); setSettingsTab('provider'); return }
-  if (id) void changeComposerSetting(els.composerModel, () => request(`/api/provider-profiles/${encodeURIComponent(id)}/activate`, { method: 'POST' }))
+  chooseConversationOption('providerProfileId', id)
 })
-els.overviewProviderCard.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('provider')
+document.querySelector('#composer-reasoning').addEventListener('change', event => chooseConversationOption('reasoningEffort', event.target.value))
+let defaultProviderTimer
+function showSettingsSave(error) {
+  settingsPreferences?.announce(error?.message || (state.locale === 'zh' ? '已保存' : 'Settings saved'), Boolean(error))
+}
+document.querySelector('#default-provider-select').addEventListener('change', event => {
+  const profileId = event.target.value
+  clearTimeout(defaultProviderTimer)
+  if (!profileId) return
+  defaultProviderTimer = setTimeout(async () => {
+    try { await activateProviderProfile(profileId); showSettingsSave() }
+    catch (error) { showSettingsSave(error) }
+  }, 400)
 })
-els.overviewSkillsCard.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('skills')
-  els.skillSearch.focus()
-})
-els.overviewMcpCard.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('mcp')
-  els.mcpSearch.focus()
-})
-els.overviewLocaleCard.addEventListener('click', () => {
-  setView('settings')
-  setSettingsTab('environment')
-})
-els.localeCardButton.addEventListener('click', toggleLocale)
 els.copySettingsPathButton.addEventListener('click', () => copyProjectPath('config'))
 els.copySkillsDirButton.addEventListener('click', () => copyProjectPath('skills'))
 els.saveAcpButton.addEventListener('click', saveAcpSettings)
@@ -7460,9 +7519,15 @@ els.refreshAcpButton.addEventListener('click', refreshAcp)
 els.channelForm.addEventListener('submit', saveChannelSettings)
 els.resetChannelButton.addEventListener('click', resetChannelEditor)
 els.createAcpThreadButton.addEventListener('click', createAcpThread)
+document.querySelector('#settings-back-button').addEventListener('click', returnFromSettings)
+document.querySelector('#memory-add-button').addEventListener('click', () => openMemoryNote())
 els.memoryRefreshButton.addEventListener('click', refreshMemory)
-els.memoryCreateButton.addEventListener('click', createMemoryDocument)
-els.memoryRememberForm.addEventListener('submit', rememberFromSettings)
+els.memoryRememberForm.addEventListener('submit', event => {
+  if (document.querySelector('#memory-named-options').open && els.memoryCreatePath.value.trim()) {
+    event.preventDefault()
+    void createMemoryDocument()
+  } else void rememberFromSettings(event)
+})
 els.memoryRememberContent.addEventListener('input', () => {
   if (!els.memoryRememberContent.value.trim()) state.memory.rememberSource = null
 })
@@ -7482,10 +7547,6 @@ document.querySelector('#memory-material-button').onclick = async () => {
     if (citation) await openCitation(citation)
   } catch (error) { setComposerStatus(error.message, true) }
 }
-document.querySelector('#memory-preview-button').onclick = () => {
-  const selected = state.memory.selectedDocument
-  if (selected) openBlockViewer({ title: selected.title, content: state.memory.draftContent, markdown: true })
-}
 document.querySelector('#memory-versions-button').onclick = async () => {
   try {
     const selected = state.memory.selectedDocument
@@ -7494,14 +7555,15 @@ document.querySelector('#memory-versions-button').onclick = async () => {
 }
 els.memoryCopyPathButton.addEventListener('click', copyMemoryPath)
 els.memorySaveButton.addEventListener('click', saveMemoryDocument)
-els.memoryReloadButton.addEventListener('click', reloadMemoryDocument)
+els.memoryReloadButton.addEventListener('click', cancelMemoryEdit)
+document.querySelector('#memory-edit-button').addEventListener('click', () => {
+  state.memory.editing = true
+  renderMemoryEditor()
+  els.memoryContent.focus()
+})
 els.memoryDeleteButton.addEventListener('click', deleteMemoryDocumentAction)
 els.memoryContent.addEventListener('input', () => {
   state.memory.draftContent = els.memoryContent.value
-})
-els.settingsNewSkillButton.addEventListener('click', () => {
-  setSettingsTab('skills')
-  newSkill()
 })
 els.drawerOverlay.addEventListener('click', closeDrawer)
 els.closeDrawerButton.addEventListener('click', closeDrawer)
@@ -7563,7 +7625,14 @@ document.addEventListener('keydown', (event) => {
     }
     if (!els.settingsDrawer.classList.contains('is-hidden')) {
       closeDrawer()
+    } else if (!event.defaultPrevented && !document.querySelector('dialog[open]')) {
+      if (state.currentView === 'settings') returnFromSettings()
+      else if (state.currentView === 'chat' && !state.paneState.overview) closeSessionOverview()
     }
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === ',' && els.settingsDrawer.classList.contains('is-hidden')) {
+    event.preventDefault()
+    setView('settings')
   }
 })
 
@@ -7602,20 +7671,12 @@ featurePanels = initFeaturePanels({state, request, composer: els.composerInput, 
 schedulesPage = initSchedules({state, request, openSession: async id => { await loadSession(id); setView('chat') }})
 initUpdates({state})
 
-const memoryLibrary = initMemoryLibrary({
+memoryLibrary = initMemoryLibrary({
   root: document.querySelector('#memory-library'),
   request, state,
   documents: currentMemoryDocuments,
   refreshMemory: loadMemoryData,
   openDocument: openMemoryPreview,
-  async editGoals(template) {
-    await selectMemoryDocument({ scope: 'project', relativePath: 'DREAM.md' })
-    if (!state.memory.selectedDocument?.exists) {
-      state.memory.draftContent = template
-      renderMemoryPanel()
-    }
-    els.memoryContent.focus()
-  },
   openSession: async id => { setView('chat'); await loadSession(id) },
   openExcerpt: openMaterialExcerpt,
   openOriginal: openMaterialOriginal,
@@ -7628,6 +7689,193 @@ const memoryLibrary = initMemoryLibrary({
     updateComposerState()
     els.composerInput.focus()
   },
+})
+
+const providerPresets = {
+  anthropic: ['Anthropic', 'https://api.anthropic.com/v1', 'https://platform.claude.com/settings/keys', 'ANTHROPIC_API_KEY', 200000, 8192, true, false],
+  openai: ['OpenAI', 'https://api.openai.com/v1', 'https://platform.openai.com/api-keys', 'OPENAI_API_KEY', '', '', null, false],
+  gemini: ['Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'https://aistudio.google.com/app/apikey', 'GEMINI_API_KEY', '', '', true, false],
+  deepseek: ['DeepSeek', 'https://api.deepseek.com/v1', 'https://platform.deepseek.com/api_keys', 'DEEPSEEK_API_KEY', '', '', false, true],
+  openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1', 'https://openrouter.ai/keys', 'OPENROUTER_API_KEY', '', '', null, false],
+  siliconflow: ['硅基流动', 'https://api.siliconflow.cn/v1', 'https://cloud.siliconflow.cn/account/ak', 'SILICONFLOW_API_KEY', '', '', null, false],
+  qwen: ['通义 / Qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'https://bailian.console.aliyun.com/', 'DASHSCOPE_API_KEY', '', '', null, false],
+  kimi: ['Kimi', 'https://api.moonshot.cn/v1', 'https://platform.moonshot.cn/console/api-keys', 'MOONSHOT_API_KEY', '', '', null, false],
+  zhipu: ['智谱 / GLM', 'https://open.bigmodel.cn/api/paas/v4', 'https://open.bigmodel.cn/usercenter/apikeys', 'ZHIPUAI_API_KEY', '', '', null, false],
+  ollama: ['Ollama', 'http://127.0.0.1:11434/v1', '', 'OLLAMA_API_KEY', '', '', null, false],
+  custom: ['自定义 / Custom', '', '', 'OPENAI_API_KEY', '', '', null, false],
+}
+
+function initSettingsActions() {
+  const tr = (zh, en) => state.locale === 'zh' ? zh : en
+  const advanced = document.querySelector('#advanced-preferences')
+  const tools = document.createElement('article')
+  tools.className = 'settings-card settings-transfer'
+  const info = document.createElement('p')
+  info.setAttribute('role', 'status')
+  const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) })
+  function action(zh, en, run) {
+    const control = document.createElement('button')
+    control.type = 'button'
+    control.className = 'ghost-button'
+    control.textContent = tr(zh, en)
+    control.addEventListener('click', async () => {
+      control.disabled = true
+      try { await run() } catch (error) { info.textContent = error.message }
+      finally { control.disabled = false }
+    })
+    return control
+  }
+  const file = document.createElement('input')
+  file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true
+  file.addEventListener('change', async () => {
+    try {
+      const item = file.files?.[0]
+      if (!item) return
+      if (item.size > 1024 * 1024) throw new Error(tr('配置文件不能超过 1 MiB', 'Settings files must be at most 1 MiB'))
+      const data = JSON.parse(await item.text())
+      if (!window.confirm(tr('用所选文件替换这个工作区的配置？当前配置会先保存一份备份。', 'Replace this workspace configuration? A backup will be saved first.'))) return
+      await post('/api/settings-transfer', { action: 'import', document: data })
+      await loadBootstrap(); await settingsPreferences.refresh()
+      info.textContent = tr('配置已导入。备份为 settings.previous.json。', 'Settings imported. Backup: settings.previous.json.')
+    } catch (error) { info.textContent = error.message }
+    finally { file.value = '' }
+  })
+  tools.append(
+    action('打开配置文件', 'Open settings file', () => post('/api/settings-file/open', {})),
+    action('导出配置', 'Export settings', async () => {
+      const data = await request('/api/settings-transfer')
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url; link.download = 'opencowork-settings.json'; link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 2000)
+    }),
+    action('导入配置', 'Import settings', () => file.click()),
+    action('恢复全部默认值', 'Restore defaults', async () => {
+      if (!window.confirm(tr('重置当前工作区的配置？原配置会保存为 settings.previous.json。', 'Restore defaults for this workspace? The previous configuration will be backed up.'))) return
+      if (window.prompt(tr('输入 RESET 确认重置', 'Type RESET to confirm')) !== 'RESET') return
+      await post('/api/settings-transfer', { action: 'reset', confirm: 'RESET' })
+      await loadBootstrap(); await settingsPreferences.refresh()
+      info.textContent = tr('已恢复默认值。备份为 settings.previous.json。', 'Defaults restored. Backup: settings.previous.json.')
+    }),
+    action('打开模型能力检测', 'Open connection checks', () => setSettingsTab('provider')), file, info,
+  )
+  advanced.append(tools)
+  document.querySelector('#runtime-card').append(action('复制快照', 'Copy snapshot', () => navigator.clipboard.writeText(document.querySelector('#runtime-card dl').innerText)))
+  const language = document.querySelector('#settings-language')
+  const syncLanguage = () => {
+    language.value = localStorage.getItem('opencowork-shell-locale') || 'system'
+  }
+  language.addEventListener('change', () => {
+    const choice = language.value
+    if (choice === 'system') {
+      setLocale(systemLocale())
+      localStorage.removeItem('opencowork-shell-locale')
+      syncLanguage()
+    } else setLocale(choice)
+  })
+  window.addEventListener('opencowork:locale-changed', syncLanguage)
+  syncLanguage()
+  const picker = document.querySelector('#provider-preset')
+  picker.add(new Option(tr('选择供应商', 'Choose a provider'), ''))
+  for (const [key, [name]] of Object.entries(providerPresets)) picker.add(new Option(name, key))
+  picker.addEventListener('change', () => {
+    const preset = providerPresets[picker.value]
+    if (!preset) return
+    const [name, endpoint, keyUrl, env, context, output, images, reasoning] = preset
+    els.providerProfileLabel.value = name
+    els.providerName.value = picker.value
+    els.providerBaseUrl.value = endpoint
+    els.providerBaseUrlEnv.value = ''
+    els.providerModel.value = ''
+    els.providerApiKey.value = picker.value === 'ollama' ? 'ollama' : ''
+    els.providerContextWindow.value = context
+    els.providerOutputLimit.value = output
+    els.providerImages.value = images === null ? '' : String(images)
+    els.providerReasoningReplay.checked = reasoning
+    els.providerStreaming.checked = true
+    state.providerPresetKeyEnv = env
+    const link = document.querySelector('#provider-key-link')
+    link.hidden = !keyUrl
+    if (keyUrl) link.href = keyUrl
+    document.querySelector('#provider-model-options').replaceChildren()
+  })
+  document.querySelector('#provider-fetch-models').addEventListener('click', async event => {
+    const control = event.currentTarget
+    control.disabled = true
+    try {
+      const models = await post('/api/provider-models', {
+        id: state.selectedProviderProfileId || null, baseUrl: els.providerBaseUrl.value.trim(),
+        apiKey: els.providerApiKey.value || null,
+      })
+      document.querySelector('#provider-model-options').replaceChildren(...models.map(id => new Option('', id)))
+      if (!els.providerModel.value && models.length) els.providerModel.value = models[0]
+      setDrawerStatus(models.length + ' ' + tr('个可选模型，也可手动填写', 'models found. You can also type a model name.'))
+      els.providerModel.focus()
+    } catch (error) { setDrawerStatus(error.message, true) }
+    finally { control.disabled = false }
+  })
+}
+
+function providerChecks(profile) {
+  const row = document.createElement('div')
+  row.className = 'provider-checks'
+  const draw = () => {
+    row.replaceChildren()
+    const data = providerResults.get(profile.id)
+    const translate = state.locale === 'zh'
+    const names = { connection: ['连接', 'Connection'], tools: ['工具调用', 'Tools'], vision: ['图片', 'Images'], streaming: ['流式', 'Streaming'] }
+    for (const check of data?.checks || []) {
+      const chip = document.createElement('span')
+      chip.className = 'status-tag'
+      chip.textContent = (check.status === 'verified' ? '✓ ' : check.status === 'failed' ? '× ' : '· ') + (names[check.kind]?.[translate ? 0 : 1] || check.kind)
+      if (check.error) chip.title = check.error
+      row.append(chip)
+    }
+    const replay = document.createElement('span')
+    replay.className = 'status-tag'
+    replay.textContent = (profile.modelCapabilities?.requiresReasoningContent ? '✓ ' : '· ') + (translate ? '推理回放（配置）' : 'Reasoning replay (configured)')
+    if (data?.checks) row.append(replay)
+    if (data?.error) row.append(document.createTextNode(data.error))
+  }
+  draw()
+  return { row, draw }
+}
+settingsPreferences = initSettings({
+  state, request, setTab: setSettingsTab,
+  onPermission(value) { if (state.bootstrap) state.bootstrap.permissionMode = value; renderComposerSettings() },
+  openDefaultProject: () => selectDefaultProject?.(),
+})
+initSettingsActions()
+document.querySelector('#open-remote-channels').addEventListener('click', () => openDrawer('remote'))
+document.querySelector('#open-memory-library').addEventListener('click', () => setView('memory'))
+document.querySelector('#open-memory-help').addEventListener('click', () => {
+  state.memory.guideOpen = true
+  renderMemoryGuide()
+  openDrawer('memoryHelp')
+})
+const goalsForm = document.querySelector('#memory-goals-form')
+let goalsRevision = ''
+const openGoals = async () => {
+  try {
+    const [documentView, config] = await Promise.all([
+      request('/api/memory/read', { method: 'POST', body: JSON.stringify({ scope: 'project', relativePath: 'DREAM.md' }) }),
+      request('/api/memory/preferences'),
+    ])
+    goalsRevision = documentView.revision
+    goalsForm.elements.content.value = documentView.document.exists ? documentView.content : config.goals
+    openDrawer('goals')
+    goalsForm.elements.content.focus()
+  } catch (error) { setComposerStatus(error.message, true) }
+}
+document.querySelector('#open-memory-goals').addEventListener('click', openGoals)
+goalsForm.addEventListener('submit', async event => {
+  event.preventDefault()
+  try {
+    await request('/api/memory/save', { method: 'POST', body: JSON.stringify({ scope: 'project', relativePath: 'DREAM.md', content: goalsForm.elements.content.value, expectedRevision: goalsRevision }) })
+    drawerSnapshot = drawerValues()
+    closeDrawer()
+    void settingsPreferences.refresh()
+  } catch (error) { setDrawerStatus(error.message, true) }
 })
 
 async function openMemoryPreview(relativePath) {
@@ -7695,13 +7943,7 @@ function openMaterialExcerpt(hit) {
       { label: state.locale === 'zh' ? '打开原件' : 'Open original', run: () => openMaterialOriginal(hit.id, hit.name, page) },
       { label: t('memory.remember'), run: () => {
         closeBlockViewer()
-        state.memory.rememberSource = { sourceMaterial: hit.citation }
-        els.memoryRememberDestination.value = 'projectNote'
-        els.memoryRememberContent.value = hit.text
-        els.memoryRememberStatus.hidden = true
-        setView('settings')
-        setSettingsTab('memory')
-        els.memoryRememberContent.focus()
+        openMemoryNote(hit.text, { sourceMaterial: hit.citation })
       } },
     ],
   })
@@ -7747,5 +7989,3 @@ async function openHistoryMatch(match) {
   try { setView('chat'); await loadSession(match.sessionId); if (state.currentSessionId === match.sessionId) showSearchMatch(match) }
   catch (error) { setComposerStatus(error.message, true); throw error }
 }
-
-initSetup({ state, request, status: setComposerStatus, openSettings: tab => { setView('settings'); setSettingsTab(tab) } })

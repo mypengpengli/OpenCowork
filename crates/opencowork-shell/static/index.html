@@ -17,7 +17,6 @@
           </button>
 
           <div class="brand-block">
-            <p class="brand-kicker" data-i18n="brand.kicker">OpenCoWork 智能体</p>
             <h1 class="brand-name">OpenCowork</h1>
           </div>
 
@@ -26,6 +25,23 @@
             <span class="sidebar-button-label" data-i18n="sidebar.newSession">新建会话</span>
           </button>
         </div>
+
+        <nav class="sidebar-destinations" aria-label="OpenCowork">
+          <button id="nav-chat-button" class="sidebar-nav-button is-active" type="button" data-view="chat">
+            <span class="sidebar-button-icon">&#9679;</span>
+            <span class="sidebar-button-label" data-i18n="menu.chat">对话</span>
+          </button>
+          <button id="nav-history-button" class="sidebar-nav-button" type="button" data-view="history">
+            <span class="sidebar-button-icon" aria-hidden="true">◷</span><span class="sidebar-button-label" data-i18n="settings.navHistory">历史</span>
+          </button>
+          <button id="nav-memory-button" class="sidebar-nav-button" type="button" data-view="memory">
+            <span class="sidebar-button-icon" aria-hidden="true">▤</span><span class="sidebar-button-label" data-i18n="settings.tab.memory">记忆</span><span id="memory-nav-count" class="status-tag" hidden></span>
+          </button>
+          <button id="nav-schedules-button" class="sidebar-nav-button" type="button" data-view="schedules">
+            <span class="sidebar-button-icon" aria-hidden="true">&#9201;</span>
+            <span class="sidebar-button-label" data-i18n="menu.schedules">定时任务</span>
+          </button>
+        </nav>
 
         <section class="sidebar-section">
           <div class="sidebar-section-header">
@@ -50,14 +66,6 @@
         </section>
 
         <div class="sidebar-footer">
-          <button id="nav-chat-button" class="sidebar-nav-button is-active" type="button" data-view="chat">
-            <span class="sidebar-button-icon">&#9679;</span>
-            <span class="sidebar-button-label" data-i18n="menu.chat">对话</span>
-          </button>
-          <button id="nav-schedules-button" class="sidebar-nav-button" type="button" data-view="schedules">
-            <span class="sidebar-button-icon" aria-hidden="true">&#9201;</span>
-            <span class="sidebar-button-label" data-i18n="menu.schedules">定时任务</span>
-          </button>
           <button id="nav-settings-button" class="sidebar-nav-button" type="button" data-view="settings">
             <span class="sidebar-button-icon">&#9881;</span>
             <span class="sidebar-button-label" data-i18n="menu.settings">设置</span>
@@ -83,42 +91,18 @@
                 <button id="session-rename" type="button" role="menuitem">重命名会话</button>
               </div>
             </div>
-            <button id="session-overview-launch-button" class="status-tag utility-launch-button" type="button">
+            <button id="session-overview-launch-button" class="status-tag utility-launch-button" type="button" aria-expanded="false" aria-controls="session-overview-drawer">
               会话概览
             </button>
-          </header>
-
-          <section class="chat-stage">
-            <div class="chat-scroll" id="message-list-shell">
-              <div id="chat-empty-state" class="empty-state-shell">
-                <div class="empty-state-mark">OC</div>
-                <h2 data-i18n="empty.title">OpenCowork</h2>
-                <p class="empty-state-copy" data-i18n="empty.copy">
-                  在不改后端运行时的前提下，用更清爽的工作台外壳继续处理上下文、记忆、工具和会话。
-                </p>
-                <div class="empty-state-examples">
-                  <button class="example-pill" type="button" data-prompt-key="empty.example1" data-i18n="empty.example1">
-                    查看当前工作区，并总结运行时状态。
-                  </button>
-                  <button class="example-pill" type="button" data-prompt-key="empty.example2" data-i18n="empty.example2">
-                    调整 API / Provider 设置，但不要改主循环。
-                  </button>
-                  <button class="example-pill" type="button" data-prompt-key="empty.example3" data-i18n="empty.example3">
-                    为当前项目创建或更新本地 Skill。
-                  </button>
-                </div>
-              </div>
-
-              <section id="session-overview-drawer" class="chat-drawer chat-drawer--overview is-collapsed">
+              <section id="session-overview-drawer" class="chat-drawer chat-drawer--overview is-hidden" aria-labelledby="session-overview-title">
                 <div class="chat-drawer-header">
                   <div>
-                    <p class="banner-kicker" data-i18n="session.drawerKicker">会话概览</p>
-                    <h3 data-i18n="session.drawerTitle">当前会话摘要</h3>
+                    <h3 id="session-overview-title" data-i18n="session.drawerKicker">当前会话摘要</h3>
                   </div>
                   <div class="pane-header-actions">
                     <span id="session-overview-meta" class="status-tag">-</span>
-                    <button id="session-overview-toggle" class="inline-ghost pane-toggle-button" type="button" data-i18n="common.expand">
-                      展开
+                    <button id="session-overview-toggle" class="inline-ghost pane-toggle-button" type="button" data-i18n="common.close">
+                      关闭
                     </button>
                   </div>
                 </div>
@@ -173,6 +157,27 @@
 
                 </div>
               </section>
+          </header>
+
+          <section class="chat-stage">
+            <div class="chat-scroll" id="message-list-shell">
+              <div id="chat-empty-state" class="empty-state-shell">
+                <h2 data-i18n="empty.title">OpenCowork</h2>
+                <p class="empty-state-copy" data-i18n="empty.copy">
+                  试着提个问题，或说说你想完成的任务。
+                </p>
+                <div class="empty-state-examples">
+                  <button class="example-pill" type="button" data-prompt-key="empty.example1" data-i18n="empty.example1">
+                    看看这个项目，告诉我从哪里开始。
+                  </button>
+                  <button class="example-pill" type="button" data-prompt-key="empty.example2" data-i18n="empty.example2">
+                    检查最近的代码更改，找出需要修复的问题。
+                  </button>
+                  <button class="example-pill" type="button" data-prompt-key="empty.example3" data-i18n="empty.example3">
+                    把我的任务拆成步骤，并逐项完成。
+                  </button>
+                </div>
+              </div>
 
               <section id="message-toolbar" class="message-toolbar">
                 <div class="toolbar-title">
@@ -379,197 +384,26 @@
         </section>
 
         <section id="schedules-view" class="page-view is-hidden" aria-label="定时任务"></section>
-        <section id="settings-view" class="page-view is-hidden">
-          <header class="page-header">
-            <div>
-              <p class="page-kicker" data-i18n="settings.kicker">配置中心</p>
-              <h2 data-i18n="settings.title">设置</h2>
-              <p class="page-copy" data-i18n="settings.copy">
-                保留当前运行时逻辑不变，只在外壳层处理界面、配置录入和双语体验。
-              </p>
-            </div>
-            <div class="page-actions">
-              <span id="settings-workspace-chip" class="status-tag">workspace</span>
-              <button id="header-new-skill-button" class="ghost-button" type="button" data-i18n="skills.new">
-                新建 Skill
-              </button>
-              <button id="header-new-mcp-button" class="ghost-button" type="button" data-i18n="mcp.new">
-                新建服务
-              </button>
-              <button id="open-provider-drawer-button" class="primary-button" type="button" data-i18n="settings.editApi">
-                编辑 API
-              </button>
-            </div>
-          </header>
-
-          <div class="settings-tabs" role="tablist" aria-label="Shell settings">
-            <button class="settings-tab is-active" type="button" data-settings-tab="provider" data-i18n="settings.tab.provider">
-              Provider
-            </button>
-            <button class="settings-tab" type="button" data-settings-tab="permission" data-i18n="settings.tab.permission">
-              权限
-            </button>
-            <button class="settings-tab" type="button" data-settings-tab="skills" data-i18n="settings.tab.skills">Skills</button>
-            <button class="settings-tab" type="button" data-settings-tab="mcp" data-i18n="settings.tab.mcp">MCP</button>
-            <button class="settings-tab" type="button" data-settings-tab="memory" data-i18n="settings.tab.memory">Memory</button>
-            <button class="settings-tab" type="button" data-settings-tab="acp" data-i18n="settings.tab.acp">渠道/ACP</button>
-            <button class="settings-tab" type="button" data-settings-tab="environment" data-i18n="settings.tab.environment">
-              环境
-            </button>
-          </div>
-
-          <details class="settings-overview-disclosure">
-            <summary data-i18n="settings.overview">配置概览</summary>
-          <section class="settings-overview-grid">
-            <button id="overview-provider-card" class="overview-card" type="button">
-              <span class="overview-card-kicker" data-i18n="provider.title">当前 Provider</span>
-              <strong id="overview-provider-value" class="overview-card-value">-</strong>
-              <span id="overview-provider-meta" class="overview-card-meta">-</span>
-            </button>
-            <button id="overview-skills-card" class="overview-card" type="button">
-              <span class="overview-card-kicker" data-i18n="skills.title">Skill 库</span>
-              <strong id="overview-skills-value" class="overview-card-value">0</strong>
-              <span id="overview-skills-meta" class="overview-card-meta">-</span>
-            </button>
-            <button id="overview-mcp-card" class="overview-card" type="button">
-              <span class="overview-card-kicker" data-i18n="mcp.title">MCP 服务</span>
-              <strong id="overview-mcp-value" class="overview-card-value">0</strong>
-              <span id="overview-mcp-meta" class="overview-card-meta">-</span>
-            </button>
-            <button id="overview-locale-card" class="overview-card" type="button">
-              <span class="overview-card-kicker" data-i18n="locale.title">界面语言</span>
-              <strong id="overview-locale-value" class="overview-card-value">中文</strong>
-              <span id="overview-locale-meta" class="overview-card-meta">切换语言</span>
-            </button>
-          </section>
-
-          </details>
-          <section id="settings-provider-panel" class="settings-panel">
-            <header id="provider-profile-header" class="collection-header provider-profile-header">
-              <div>
-                <h3 data-i18n="providerProfiles.title">Provider 配置档</h3>
-                <p class="settings-card-copy" data-i18n="providerProfiles.copy">
-                  可以保存多个 API 提供商配置档，并选择一个作为当前启用项。
-                </p>
-              </div>
-              <div class="collection-toolbar">
-                <span id="provider-profile-count-chip" class="status-tag">0 / 0</span>
-                <button id="new-provider-profile-button" class="primary-button" type="button" data-i18n="providerProfiles.new">
-                  新建 Provider 档
-                </button>
-              </div>
-            </header>
-            <div id="provider-profile-list" class="settings-list"></div>
-          </section>
-
-          <section id="settings-permission-panel" class="settings-panel is-hidden">
-            <div class="settings-card-list">
-              <article id="permission-card" class="settings-card">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="permission.title">工具与编辑权限</h3>
-                    <p class="settings-card-copy" data-i18n="permission.copy">
-                      控制工具调用和文件编辑时的权限策略。默认使用最大权限，减少交互打断。
-                    </p>
-                  </div>
+          <section id="memory-view" class="page-view is-hidden">
+            <div class="memory-workspace">
+              <header class="memory-page-header">
+                <h2 data-i18n="settings.tab.memory">记忆</h2>
+                <div class="page-actions">
+                  <button id="memory-guide-button" class="ghost-button" type="button" data-i18n="memory.guideButton">记忆原理</button>
+                  <button id="memory-add-button" class="primary-button" type="button" data-i18n="memory.addNote">新建笔记</button>
                 </div>
-                <dl class="meta-list">
-                  <div>
-                    <dt data-i18n="permission.current">当前模式</dt>
-                    <dd id="permission-summary-value">-</dd>
-                  </div>
-                </dl>
-                <div class="drawer-toolbar settings-card-toolbar">
-                  <label class="compact-field">
-                    <span data-i18n="permission.current">当前模式</span>
-                    <select id="permission-mode-select">
-                      <option value="danger-full-access" data-i18n="permission.mode.danger">完全允许</option>
-                      <option value="workspace-write" data-i18n="permission.mode.workspace">运行前确认写入</option>
-                      <option value="read-only" data-i18n="permission.mode.readonly">只读</option>
-                    </select>
-                  </label>
-                  <button id="save-permission-button" class="primary-button" type="button" data-i18n="permission.save">
-                    保存权限模式
-                  </button>
-                </div>
-              </article>
-
-              <article id="runtime-card" class="settings-card">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="runtime.title">运行时快照</h3>
-                    <p class="settings-card-copy" data-i18n="runtime.copy">当前外壳环境的只读概览。</p>
-                  </div>
-                </div>
-                <dl class="meta-list">
-                  <div>
-                    <dt data-i18n="field.permission">权限模式</dt>
-                    <dd id="provider-summary-permission">-</dd>
-                  </div>
-                  <div>
-                    <dt data-i18n="field.persisted">持久化</dt>
-                    <dd id="provider-summary-persisted">-</dd>
-                  </div>
-                  <div>
-                    <dt data-i18n="field.sessions">会话数</dt>
-                    <dd id="provider-summary-session-count">0</dd>
-                  </div>
-                  <div>
-                    <dt data-i18n="field.skills">技能数</dt>
-                    <dd id="provider-summary-skill-count">0</dd>
-                  </div>
-                </dl>
-              </article>
-
-            </div>
-          </section>
-
-          <section id="settings-skills-panel" class="settings-panel is-hidden">
-            <header class="collection-header">
-              <div>
-                <h3 data-i18n="skills.title">Skill 库</h3>
-                <p class="settings-card-copy" data-i18n="skills.copy">项目级 Skill 可编辑，来自其他根目录的 Skill 保持只读。</p>
-              </div>
-              <div class="collection-toolbar">
-                <label class="collection-search">
-                  <input id="skill-search" type="search" data-i18n-placeholder="skills.searchPlaceholder" placeholder="搜索 Skill 名称或描述" />
-                </label>
-                <label class="toggle-chip">
-                  <input id="skill-project-only" type="checkbox" />
-                  <span data-i18n="skills.projectOnly">只看项目级 Skill</span>
-                </label>
-                <span id="skill-count-chip" class="status-tag">0 / 0</span>
-                <button id="new-skill-button" class="primary-button" type="button" data-i18n="skills.new">新建 Skill</button>
-              </div>
-            </header>
-            <div id="skill-list" class="settings-list"></div>
-          </section>
-
-          <section id="settings-mcp-panel" class="settings-panel is-hidden">
-            <header class="collection-header">
-              <div>
-                <h3 data-i18n="mcp.title">MCP 服务</h3>
-                <p class="settings-card-copy" data-i18n="mcp.copy">管理壳层侧的 MCP 配置，不改运行时内部逻辑。</p>
-              </div>
-              <div class="collection-toolbar">
-                <label class="collection-search">
-                  <input id="mcp-search" type="search" data-i18n-placeholder="mcp.searchPlaceholder" placeholder="搜索 MCP 名称、命令或地址" />
-                </label>
-                <span id="mcp-count-chip" class="status-tag">0 / 0</span>
-                <button id="new-mcp-button" class="primary-button" type="button" data-i18n="mcp.new">新建服务</button>
-              </div>
-            </header>
-            <div id="mcp-list" class="settings-list"></div>
-          </section>
-
-          <section id="settings-memory-panel" class="settings-panel is-hidden">
-            <div id="memory-library" class="memory-library"></div>
-            <header class="collection-header">
-              <div>
-                <h3 data-i18n="memory.title">记忆管理</h3>
-                <p class="settings-card-copy" data-i18n="memory.copy">查看三层记忆的当前状态，并直接管理项目、团队和当前会话的记忆文档。</p>
-              </div>
-              <div class="collection-toolbar">
+              </header>
+              <div id="memory-library" class="memory-library"></div>
+              <p id="memory-remember-status" class="drawer-note memory-save-status" role="status" hidden></p>
+              <div id="memory-notes-panel">
+                <div class="memory-management-layout">
+                  <article class="memory-documents-card">
+                    <div class="memory-sidebar-header">
+                      <h3 data-i18n="memory.addNoteList">笔记</h3>
+                      <span id="memory-count-chip"></span>
+                      <button id="memory-refresh-button" class="icon-button" type="button" aria-label="刷新" data-i18n-title="common.refresh">↻</button>
+                    </div>
+                    <div class="memory-filters">
                 <label class="collection-search">
                   <input id="memory-search" type="search" data-i18n-placeholder="memory.searchPlaceholder" placeholder="搜索记忆文档" />
                 </label>
@@ -583,76 +417,8 @@
                     <option value="session" data-i18n="memory.scope.session">会话</option>
                   </select>
                 </label>
-                <button id="memory-guide-button" class="ghost-button" type="button" data-i18n="memory.guideButton">记忆原理</button>
-                <button id="memory-refresh-button" class="ghost-button" type="button" data-i18n="common.refresh">刷新</button>
-              </div>
-            </header>
+                    </div>
 
-            <article id="memory-guide-panel" class="settings-card memory-guide-panel is-hidden">
-              <div class="settings-card-header">
-                <div>
-                  <h3 data-i18n="memory.guideTitle">记忆原理与用法</h3>
-                  <p class="settings-card-copy" data-i18n="memory.guideCopy">先看这里，再去编辑记忆文档，会更容易理解每一类该写什么。</p>
-                </div>
-              </div>
-              <div id="memory-guide-grid" class="memory-guide-grid"></div>
-              <div id="memory-guide-steps" class="memory-guide-steps"></div>
-            </article>
-
-            <div class="settings-card-list settings-card-list--memory">
-              <article class="settings-card">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="memory.overviewTitle">记忆总览</h3>
-                    <p class="settings-card-copy" data-i18n="memory.overviewCopy">项目长期记忆、团队共享记忆、当前会话记忆和可召回候选会集中显示在这里。</p>
-                  </div>
-                </div>
-                <div id="memory-overview-grid" class="memory-overview-grid"></div>
-              </article>
-            </div>
-
-            <div class="memory-management-layout">
-              <article class="settings-card memory-documents-card">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="memory.documentsTitle">记忆文档</h3>
-                    <p class="settings-card-copy" data-i18n="memory.documentsCopy">按用途分组查看记忆文档。先看分组说明，再决定写到哪一类。</p>
-                  </div>
-                  <span id="memory-count-chip" class="status-tag">0 / 0</span>
-                </div>
-
-                <form id="memory-remember-form" class="drawer-toolbar memory-create-toolbar">
-                  <label class="compact-field compact-field--select">
-                    <span data-i18n="memory.rememberDestination">读取方式</span>
-                    <select id="memory-remember-destination">
-                      <option value="projectNote" data-i18n="memory.rememberNote">项目 · 按需召回</option>
-                      <option value="projectFixed" data-i18n="memory.rememberFixed">项目 · 每轮加载</option>
-                      <option value="personal" data-i18n="memory.rememberPersonal">个人 · 每轮加载</option>
-                    </select>
-                  </label>
-                  <label class="compact-field compact-field--grow">
-                    <span data-i18n="memory.rememberContent">记忆内容</span>
-                    <textarea id="memory-remember-content" rows="2" required></textarea>
-                  </label>
-                  <button class="primary-button" type="submit" data-i18n="memory.remember">记住</button>
-                </form>
-                <p id="memory-remember-status" class="drawer-note" role="status" hidden></p>
-
-                <div class="drawer-toolbar memory-create-toolbar">
-                  <label class="compact-field compact-field--select">
-                    <span data-i18n="memory.createScope">新建到</span>
-                    <select id="memory-create-scope">
-                      <option value="project" data-i18n="memory.scope.project">项目</option>
-                      <option value="team" data-i18n="memory.scope.team">团队</option>
-                    </select>
-                  </label>
-                  <label class="compact-field compact-field--grow">
-                    <span data-i18n="memory.createPath">文件名</span>
-                    <input id="memory-create-path" type="text" data-i18n-placeholder="memory.createPathPlaceholder" placeholder="decisions/api-routing.md" />
-                  </label>
-                  <button id="memory-create-button" class="primary-button" type="button" data-i18n="memory.create">新建记忆</button>
-                </div>
-                <p class="drawer-note memory-create-note" data-i18n="memory.createHint">这里新建的是补充记忆笔记，不会覆盖项目主记忆或团队主记忆入口。</p>
 
                 <div id="memory-list" class="settings-list"></div>
               </article>
@@ -664,14 +430,15 @@
                     <p id="memory-editor-copy" class="settings-card-copy" data-i18n="memory.editorCopy">选择左侧文档后，可以在这里查看和编辑它。</p>
                   </div>
                   <div class="page-actions">
-                    <button id="memory-copy-path-button" class="ghost-button" type="button" data-i18n="memory.copyPath">复制路径</button>
                     <button id="memory-source-button" class="ghost-button" type="button" data-i18n="memory.openSource" hidden>打开来源会话</button>
                     <button id="memory-material-button" class="ghost-button" type="button" hidden>查看资料出处</button>
-                    <button id="memory-preview-button" class="ghost-button" type="button" hidden>预览 Wiki</button>
                     <button id="memory-versions-button" class="ghost-button" type="button" hidden>历史版本</button>
+                    <button id="memory-edit-button" class="primary-button" type="button" data-i18n="common.edit" hidden>编辑</button>
                   </div>
                 </div>
 
+                <details class="memory-document-details">
+                  <summary data-i18n="memory.details">文档信息</summary>
                 <dl class="meta-list">
                   <div>
                     <dt data-i18n="memory.scopeLabel">范围</dt>
@@ -698,20 +465,580 @@
                     <dd id="memory-editor-updated">-</dd>
                   </div>
                 </dl>
+                    <button id="memory-copy-path-button" class="ghost-button" type="button" data-i18n="memory.copyPath">复制路径</button>
+                </details>
 
-                <textarea id="memory-content" rows="18" data-i18n-placeholder="memory.editorPlaceholder" placeholder="在这里查看或编辑记忆内容"></textarea>
+                <div id="memory-document-preview" class="memory-document-preview"></div>
+                <textarea id="memory-content" hidden rows="18" data-i18n-placeholder="memory.editorPlaceholder" placeholder="在这里查看或编辑记忆内容"></textarea>
                 <p id="memory-editor-status" class="drawer-note" data-i18n="memory.editorReady">选择一个记忆文档开始查看或编辑。</p>
 
-                <div class="drawer-actions">
-                  <button id="memory-save-button" class="primary-button" type="button" data-i18n="memory.save">保存记忆</button>
-                  <button id="memory-reload-button" class="ghost-button" type="button" data-i18n="memory.reload">重新载入</button>
-                  <button id="memory-delete-button" class="ghost-button ghost-button--danger" type="button" data-i18n="common.delete">删除</button>
+                <div class="drawer-actions memory-editor-actions">
+                  <button id="memory-save-button" class="primary-button" hidden type="button" data-i18n="memory.save">保存记忆</button>
+                  <button id="memory-reload-button" class="ghost-button" type="button" data-i18n="common.cancel" hidden>取消</button>
+                  <button id="memory-delete-button" class="ghost-button ghost-button--danger" type="button" data-i18n="common.delete" hidden>删除</button>
                 </div>
               </article>
             </div>
+            </div>
+            </div>
           </section>
 
-          <section id="settings-acp-panel" class="settings-panel is-hidden">
+        <section id="settings-view" class="page-view is-hidden">
+          <div class="settings-layout">
+            <aside class="settings-index">
+              <button id="settings-back-button" class="settings-back-button" type="button">
+                <span aria-hidden="true">←</span><span data-i18n="settings.back">返回工作区</span>
+              </button>
+              <h2 data-i18n="settings.title">设置</h2>
+              <div class="settings-search-box">
+                <input id="settings-search" type="search" aria-controls="settings-search-results" aria-label="搜索设置" placeholder="搜索设置" data-i18n-placeholder="settings.search" />
+                <div id="settings-search-results" hidden></div>
+              </div>
+              <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分组">
+                <button class="settings-tab is-active" type="button" data-settings-tab="provider" data-i18n="settings.tab.provider">模型服务</button>
+                <button class="settings-tab" type="button" data-settings-tab="environment" data-i18n="settings.tab.environment">通用</button>
+                <button class="settings-tab" type="button" data-settings-tab="permission" data-i18n="settings.tab.permission">权限与执行</button>
+                <button class="settings-tab" type="button" data-settings-tab="memory" data-i18n="settings.tab.memory">记忆</button>
+                <button class="settings-tab" type="button" data-settings-tab="extensions" data-i18n="settings.tab.extensions">扩展</button>
+                <button class="settings-tab" type="button" data-settings-tab="advanced" data-i18n="settings.tab.advanced">高级</button>
+              </div>
+            </aside>
+            <div class="settings-pages">
+              <div class="settings-page-content">
+              <header class="settings-page-header">
+                <h2 id="settings-section-title" tabindex="-1">模型服务</h2>
+                <span id="settings-workspace-chip" class="settings-workspace-chip"></span>
+              </header>
+          <section id="settings-provider-panel" class="settings-panel">
+            <header id="provider-profile-header" class="collection-header provider-profile-header">
+              <div>
+                <h3 data-i18n="providerProfiles.title">模型供应商</h3>
+                <p class="settings-card-copy" data-i18n="providerProfiles.copy">
+                  添加模型服务并管理连接。
+                </p>
+              </div>
+              <div class="collection-toolbar">
+                <button id="new-provider-profile-button" class="primary-button" type="button" data-i18n="providerProfiles.new">
+                  添加供应商
+                </button>
+              </div>
+            </header>
+            <div id="provider-onboarding" class="settings-card" hidden></div>
+            <div class="provider-directory">
+              <div id="provider-profile-list" class="settings-list"></div>
+              <div id="provider-profile-details"></div>
+            </div>
+            <section class="settings-defaults" id="default-model-card">
+              <h3 data-i18n="settings.defaultModel">默认模型</h3>
+              <div class="preference-row">
+                <label for="default-provider-select" data-i18n="settings.defaultChatModel">对话默认模型</label>
+                <select id="default-provider-select"></select>
+              </div>
+              <div id="default-model-preferences"></div>
+            </section>
+          </section>
+
+          <section id="settings-permission-panel" class="settings-panel is-hidden">
+            <div class="settings-card-list">
+              <div id="permission-preferences"></div>
+            </div>
+          </section>
+
+          <section id="settings-memory-panel" class="settings-panel is-hidden">
+            <div id="memory-preferences">
+              <button id="open-memory-goals" class="ghost-button" type="button" data-i18n="settings.editGoals" hidden>编辑整理规则</button>
+            </div>
+            <div class="page-actions">
+              <button id="open-memory-library" class="primary-button" type="button" data-i18n="settings.openMemory">打开记忆库</button>
+              <button id="open-memory-help" class="ghost-button" type="button" data-i18n="settings.memoryHelp">了解记忆如何工作</button>
+            </div>
+            <div class="settings-card-list"></div>
+          </section>
+          <section id="settings-extensions-panel" class="settings-panel is-hidden">
+          <section id="settings-skills-panel" class="settings-extension">
+            <header class="collection-header">
+              <div>
+                <h3 data-i18n="skills.title">Skill 库</h3>
+                <p class="settings-card-copy" data-i18n="skills.copy">项目级 Skill 可编辑，来自其他根目录的 Skill 保持只读。</p>
+              </div>
+              <div class="collection-toolbar">
+                <label class="collection-search">
+                  <input id="skill-search" type="search" data-i18n-placeholder="skills.searchPlaceholder" placeholder="搜索 Skill 名称或描述" />
+                </label>
+                <label class="toggle-chip">
+                  <input id="skill-project-only" type="checkbox" />
+                  <span data-i18n="skills.projectOnly">只看项目级 Skill</span>
+                </label>
+                <span id="skill-count-chip" class="status-tag">0 / 0</span>
+                <button id="new-skill-button" class="primary-button" type="button" data-i18n="skills.new">新建 Skill</button>
+              </div>
+            </header>
+            <div id="skill-list" class="settings-list"></div>
+            <div id="skill-preferences"></div>
+          </section>
+
+          <section id="settings-mcp-panel" class="settings-extension">
+            <header class="collection-header">
+              <div>
+                <h3 data-i18n="mcp.title">MCP 服务</h3>
+                <p class="settings-card-copy" data-i18n="mcp.copy">连接模型可使用的外部工具。</p>
+              </div>
+              <div class="collection-toolbar">
+                <label class="collection-search">
+                  <input id="mcp-search" type="search" data-i18n-placeholder="mcp.searchPlaceholder" placeholder="搜索 MCP 名称、命令或地址" />
+                </label>
+                <span id="mcp-count-chip" class="status-tag">0 / 0</span>
+                <button id="new-mcp-button" class="primary-button" type="button" data-i18n="mcp.new">新建服务</button>
+              </div>
+            </header>
+            <div id="mcp-preset-cards" class="page-actions"></div>
+            <div id="mcp-list" class="settings-list"></div>
+          </section>
+
+          <button id="open-remote-channels" class="ghost-button" type="button" data-i18n="settings.remoteChannels">远程渠道（实验性）</button>
+          </section>
+          <section id="settings-environment-panel" class="settings-panel is-hidden">
+            <div class="settings-card-list">
+              <article id="locale-card" class="settings-card">
+                <div class="settings-card-header">
+                  <div>
+                    <h3 data-i18n="locale.title">界面语言</h3>
+                    <p class="settings-card-copy" data-i18n="locale.copy">默认中文，可在中英文之间快速切换。</p>
+                  </div>
+                  <select id="settings-language" aria-label="Language">
+                    <option value="system" data-i18n="settings.languageSystem">跟随系统</option>
+                    <option value="zh">中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+                <dl class="meta-list">
+                  <div>
+                    <dt data-i18n="locale.current">当前语言</dt>
+                    <dd id="locale-current-value">中文</dd>
+                  </div>
+                </dl>
+              </article>
+
+              <article id="default-project-card" class="settings-card">
+                <h3 data-i18n="settings.defaultProject">默认项目目录</h3>
+                <p id="default-project-path"></p>
+                <button id="choose-default-project" type="button" class="ghost-button" data-i18n="settings.chooseProject">选择目录</button>
+              </article>
+            </div>
+          </section>
+          <section id="settings-advanced-panel" class="settings-panel is-hidden">
+              <article id="runtime-card" class="settings-card">
+                <div class="settings-card-header">
+                  <div>
+                    <h3 data-i18n="runtime.title">运行时快照</h3>
+                    <p class="settings-card-copy" data-i18n="runtime.copy">当前外壳环境的只读概览。</p>
+                  </div>
+                </div>
+                <dl class="meta-list">
+                  <div>
+                    <dt data-i18n="field.permission">权限模式</dt>
+                    <dd id="provider-summary-permission">-</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="field.persisted">持久化</dt>
+                    <dd id="provider-summary-persisted">-</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="field.sessions">会话数</dt>
+                    <dd id="provider-summary-session-count">0</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="field.skills">技能数</dt>
+                    <dd id="provider-summary-skill-count">0</dd>
+                  </div>
+                </dl>
+              </article>
+              <article id="paths-card" class="settings-card settings-card--wide">
+                <div class="settings-card-header">
+                  <div>
+                    <h3 data-i18n="settings.pathsTitle">项目路径</h3>
+                    <p class="settings-card-copy" data-i18n="settings.pathsCopy">把最常用的配置和 Skills 路径直接放到这里，避免来回找文件。</p>
+                  </div>
+                </div>
+                <dl class="meta-list">
+                  <div>
+                    <dt data-i18n="settings.configPath">配置文件</dt>
+                    <dd id="settings-file-path">-</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="settings.skillsPath">Skills 目录</dt>
+                    <dd id="skills-dir-path">-</dd>
+                  </div>
+                </dl>
+                <div class="page-actions settings-card-actions">
+                  <button id="copy-settings-path-button" class="ghost-button" type="button" data-i18n="settings.copyConfigPath">
+                    复制配置路径
+                  </button>
+                  <button id="copy-skills-dir-button" class="ghost-button" type="button" data-i18n="settings.copySkillsDir">
+                    复制 Skills 路径
+                  </button>
+                </div>
+              </article>
+              <div id="advanced-preferences"></div>
+          </section>
+            </div>
+          </div>
+          </div>
+          <p id="settings-save-feedback" role="status" hidden></p>
+        </section>
+      </section>
+    </main>
+
+    <div id="drawer-overlay" class="drawer-overlay is-hidden"></div>
+    <aside id="settings-drawer" class="settings-drawer is-hidden" role="dialog" aria-modal="true" aria-labelledby="drawer-title" aria-hidden="true">
+      <div class="drawer-header">
+        <div>
+          <p class="page-kicker" data-i18n="drawer.kicker">编辑器</p>
+          <h2 id="drawer-title">编辑 Provider</h2>
+        </div>
+        <button id="close-drawer-button" class="icon-button" type="button" aria-label="Close drawer" data-i18n-title="common.close">&#10005;</button>
+      </div>
+
+      <p id="drawer-status" class="drawer-status" role="status">就绪。</p>
+
+      <section id="drawer-provider-panel" class="drawer-panel">
+        <p id="provider-profile-state" class="drawer-note">创建新的 模型供应商。</p>
+        <p id="provider-form-note" class="drawer-note">保存的是 模型供应商；勾选启用后，当前项目运行时会切换到这个档位。</p>
+        <form id="provider-form" class="drawer-form">
+          <label id="provider-preset-field"><span data-i18n="settings.providerPreset">供应商预设</span><select id="provider-preset"></select></label>
+          <label>
+            <span data-i18n="providerProfiles.label">配置档名称</span>
+            <input
+              id="provider-profile-label"
+              name="profileLabel"
+              type="text"
+              data-i18n-placeholder="providerProfiles.labelPlaceholder"
+              placeholder="OpenAI 默认"
+            />
+            <small class="field-hint" data-i18n="providerProfiles.labelHint">用来区分不同 API 提供商和环境，推荐写清用途。</small>
+          </label>
+          <label>
+            <span data-i18n="field.model">模型</span>
+            <input
+              id="provider-model" list="provider-model-options"
+              name="model"
+              type="text"
+              data-i18n-placeholder="provider.modelPlaceholder"
+              placeholder="claude-sonnet-4-5"
+            />
+            <small class="field-hint" data-i18n="provider.modelHint">直接用于当前壳层发起的会话请求，不改后端主循环默认值。</small>
+          </label>
+          <label>
+            <span data-i18n="provider.apiKey">API Key</span>
+            <div class="secure-input-row">
+              <input
+                id="provider-api-key"
+                name="apiKey"
+                type="password"
+                autocomplete="off"
+                data-i18n-placeholder="provider.apiKeyPlaceholder"
+                placeholder="sk-..."
+              />
+              <button id="provider-api-key-visibility-button" class="ghost-button" type="button" data-i18n="provider.apiKeyReveal">
+                显示
+              </button>
+            </div>
+            <small class="field-hint" data-i18n="provider.apiKeyHint">直接填入可用的 API Key；壳层会在请求前自动接到运行环境里。</small>
+            <small id="provider-api-key-status" class="field-hint"></small>
+          </label>
+          <label>
+            <span data-i18n="field.baseUrl">Base URL</span>
+            <input
+              id="provider-base-url"
+              name="baseUrl"
+              type="text"
+              data-i18n-placeholder="provider.baseUrlPlaceholder"
+              placeholder="https://api.openai.com/v1"
+            />
+            <small class="field-hint" data-i18n="provider.baseUrlHint">填写兼容接口根地址；如果走官方默认地址，可保留默认值。</small>
+          </label>
+          <datalist id="provider-model-options"></datalist>
+          <div class="page-actions">
+            <button id="provider-fetch-models" type="button" class="ghost-button" data-i18n="settings.fetchModels">获取模型列表</button>
+            <a id="provider-key-link" hidden target="_blank" rel="noreferrer" data-i18n="settings.getKey">获取 Key ↗</a>
+          </div>
+          <details class="drawer-advanced"><summary data-i18n="settings.advancedOptions">高级参数</summary>
+
+
+
+          <label>
+            <span data-i18n="provider.label">Provider 标签</span>
+            <input
+              id="provider-name"
+              name="name"
+              type="text"
+              data-i18n-placeholder="provider.namePlaceholder"
+              placeholder="openai-compatible"
+            />
+            <small class="field-hint" data-i18n="provider.nameHint">用来区分供应商或路由，不会改底层运行时结构。</small>
+          </label>
+
+          <label id="provider-clear-api-key-row" class="toggle-chip toggle-chip--inline is-hidden">
+            <input id="provider-clear-api-key" type="checkbox" />
+            <span data-i18n="provider.apiKeyClear">保存时清空当前 API Key</span>
+          </label>
+
+          <label>
+            <span data-i18n="provider.baseUrlEnv">Base URL 环境变量</span>
+            <input
+              id="provider-base-url-env"
+              name="baseUrlEnv"
+              type="text"
+              data-i18n-placeholder="provider.baseUrlEnvPlaceholder"
+              placeholder="OPENAI_BASE_URL"
+            />
+            <small class="field-hint" data-i18n="provider.baseUrlEnvHint">如果你会在不同环境之间切换地址，可以只在这里保存变量名。</small>
+          </label>
+          <label>
+            <span data-i18n="field.timeoutMs">超时毫秒</span>
+            <input id="provider-timeout-ms" name="timeoutMs" type="number" min="1000" />
+            <small class="field-hint" data-i18n="provider.timeoutHint">请求超时只影响这层壳子的请求等待时间。</small>
+          </label>
+          <label>
+            <span data-i18n="provider.maxRetries">临时错误重试次数</span>
+            <input id="provider-max-retries" name="maxRetries" type="number" min="0" max="5" step="1" value="2" />
+            <small class="field-hint" data-i18n="provider.maxRetriesHint">默认重试 2 次。仅重试连接失败、HTTP 408/409/429 和 5xx；已经开始输出的流不会自动重放。</small>
+          </label>
+          <label class="toggle-chip toggle-chip--inline">
+            <input id="provider-streaming" name="streaming" type="checkbox" checked />
+            <span data-i18n="provider.streaming">流式输出</span>
+          </label>
+          <label><span data-i18n="provider.contextWindow">上下文窗口（tokens）</span><input id="provider-context-window" type="number" min="1" step="1" placeholder="200000" /><small class="field-hint" data-i18n="provider.contextWindowHint">填写服务商公布的模型容量。留空使用项目设置。</small></label>
+          <label><span data-i18n="provider.requestConcurrency">服务商共享并发请求上限</span><input id="provider-request-concurrency" type="number" min="1" max="4096" step="1" value="64" /></label>
+          <label><span data-i18n="provider.outputLimit">最大输出（tokens）</span><input id="provider-output-limit" type="number" min="1" step="1" placeholder="8192" /></label>
+          <label><span data-i18n="provider.images">图片输入</span><select id="provider-images"><option value="" data-i18n="provider.imagesAuto">未指定</option><option value="true" data-i18n="provider.imagesYes">支持</option><option value="false" data-i18n="provider.imagesNo">不支持</option></select></label>
+          <label class="toggle-chip toggle-chip--inline"><input id="provider-reasoning-replay" type="checkbox" /><span data-i18n="provider.reasoningReplay">接口要求回传 reasoning_content（含空值）</span></label>
+          <label class="toggle-chip toggle-chip--inline">
+            <input id="provider-profile-activate" type="checkbox" checked />
+            <span data-i18n="providerProfiles.activate">保存后设为当前启用</span>
+          </label>
+          </details>
+          <div class="drawer-actions">
+            <button class="primary-button" type="submit" data-i18n="providerProfiles.save">保存配置档</button>
+            <button id="reset-provider-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
+            <button id="delete-provider-profile-button" class="ghost-button ghost-button--danger" type="button" data-i18n="common.delete">
+              删除
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section id="drawer-channel-panel" class="drawer-panel is-hidden">
+        <p id="channel-editor-state" class="drawer-note">编辑 Discord 渠道。</p>
+        <p id="channel-form-note" class="drawer-note">这里不再单独做启用开关。保存后会根据配置自动生效：填好服务器 ID 和 Token 就开始轮询；清空其一即可停用。后续微信、Telegram 也会放在这里管理。</p>
+        <form id="channel-form" class="drawer-form">
+          <label>
+            <span data-i18n="acp.channelType">渠道类型</span>
+            <input id="channel-type" type="text" value="Discord" readonly />
+            <small class="field-hint" data-i18n="acp.channelTypeHint">当前只有 Discord，一个机器人就能同时支持普通助理模式和 ACP 直连模式。</small>
+          </label>
+          <label>
+            <span data-i18n="acp.discordToken">Discord 机器人 Token</span>
+            <input
+              id="channel-discord-token"
+              type="password"
+              autocomplete="off"
+              data-i18n-placeholder="acp.discordTokenPlaceholder"
+              placeholder="Bot token"
+            />
+            <small class="field-hint" data-i18n="acp.discordTokenHint">这里直接填写机器人的 Token。系统会自动优先读取内置环境变量 `DISCORD_BOT_TOKEN`，不需要额外填写变量名。</small>
+          </label>
+          <label>
+            <span data-i18n="acp.discordGuildId">服务器 ID</span>
+            <input id="channel-discord-guild-id" type="text" placeholder="123456789012345678" />
+            <small class="field-hint" data-i18n="acp.channelGuildHint">保存后会自动开始监听这个服务器下的频道和线程。</small>
+          </label>
+          <label>
+            <span data-i18n="acp.pollMs">轮询间隔（毫秒）</span>
+            <input id="channel-discord-poll-ms" type="number" min="1000" step="1000" placeholder="5000" />
+            <small class="field-hint" data-i18n="acp.channelPollHint">一般保持 5000 即可；更小会更快，但请求也会更多。</small>
+          </label>
+          <div class="drawer-actions">
+            <button id="save-channel-button" class="primary-button" type="submit" data-i18n="acp.channelSave">保存渠道配置</button>
+            <button id="reset-channel-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="drawer-skill-panel" class="drawer-panel is-hidden">
+        <p id="skill-editor-state" class="drawer-note">创建新的项目 Skill。</p>
+        <p id="skill-form-note" class="drawer-note">Skill 内容会写入项目目录下的 `.opencowork/skills`，路径和允许工具会影响自动激活。</p>
+        <div class="drawer-toolbar">
+          <label class="compact-field">
+            <span data-i18n="skill.template">内容模板</span>
+            <select id="skill-template">
+              <option value="blank" data-i18n="skill.template.blank">空白</option>
+              <option value="basic" data-i18n="skill.template.basic">基础技能</option>
+              <option value="file" data-i18n="skill.template.file">文件处理</option>
+              <option value="review" data-i18n="skill.template.review">代码审查</option>
+            </select>
+          </label>
+          <button id="apply-skill-template-button" class="ghost-button" type="button" data-i18n="skill.templateApply">
+            填入模板
+          </button>
+        </div>
+        <form id="skill-form" class="drawer-form">
+          <label>
+            <span data-i18n="field.name">名称</span>
+            <input id="skill-name" type="text" data-i18n-placeholder="skill.namePlaceholder" placeholder="review-rust-runtime" />
+            <small class="field-hint" data-i18n="skill.nameHint">名称会影响 slug 和文件夹名，尽量保持稳定。</small>
+          </label>
+          <label>
+            <span data-i18n="field.description">描述</span>
+            <input id="skill-description" type="text" />
+          </label>
+          <label>
+            <span data-i18n="skill.body">内容</span>
+            <textarea id="skill-content" rows="10"></textarea>
+            <small class="field-hint" data-i18n="skill.bodyHint">这里保存真正写进 SKILL.md 的内容，可以直接写步骤、规则和边界。</small>
+          </label>
+          <details class="drawer-advanced"><summary data-i18n="settings.advancedOptions">高级属性</summary>
+
+
+
+          <label>
+            <span data-i18n="skill.when">适用场景</span>
+            <input id="skill-when" type="text" />
+            <small class="field-hint" data-i18n="skill.whenHint">这里写清楚触发时机，后续给模型展示的 listing 会优先用这段。</small>
+          </label>
+          <label>
+            <span data-i18n="skill.argumentHint">参数提示</span>
+            <input id="skill-argument-hint" type="text" />
+          </label>
+          <label>
+            <span data-i18n="skill.allowedTools">允许工具</span>
+            <input id="skill-tools" type="text" placeholder="read_file, edit_file" />
+            <small class="field-hint" data-i18n="skill.toolsHint">逗号分隔。这里只限制 skill 暴露给子流程的工具面。</small>
+          </label>
+          <label>
+            <span data-i18n="skill.paths">触发路径</span>
+            <input id="skill-paths" type="text" placeholder="crates/**, src/**" />
+            <small class="field-hint" data-i18n="skill.pathsHint">命中文件路径后，skill 会在同一轮或下一轮自动回注到上下文。</small>
+          </label>
+          <label>
+            <span data-i18n="skill.context">执行上下文</span>
+            <select id="skill-context">
+              <option value="" data-i18n="context.default">默认</option>
+              <option value="current" data-i18n="context.current">当前</option>
+              <option value="fork" data-i18n="context.fork">分叉</option>
+            </select>
+            <small class="field-hint" data-i18n="skill.contextHint">只有需要和主会话隔离时才用 fork。</small>
+          </label>
+          <label>
+            <span data-i18n="skill.version">版本</span>
+            <input id="skill-version" type="text" />
+          </label>
+          <label>
+            <span data-i18n="skill.agent">Agent</span>
+            <input id="skill-agent" type="text" />
+          </label>
+          <label>
+            <span data-i18n="field.model">模型</span>
+            <input id="skill-model" type="text" />
+          </label>
+          <label>
+            <span data-i18n="skill.effort">推理强度</span>
+            <input id="skill-effort" type="text" />
+          </label>
+
+          </details>
+          <div class="drawer-actions">
+            <button class="primary-button" type="submit" data-i18n="skill.save">保存 Skill</button>
+            <button id="reset-skill-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
+            <button id="delete-skill-button" class="ghost-button" type="button" data-i18n="common.delete">删除</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="drawer-mcp-panel" class="drawer-panel is-hidden">
+        <p id="mcp-editor-state" class="drawer-note">创建新的 MCP 服务项。</p>
+        <p id="mcp-transport-hint" class="drawer-note">stdio 模式使用本地命令启动服务，通常需要填写命令和参数。</p>
+        <p id="mcp-auth-hint" class="drawer-note">当前不附带认证信息。</p>
+        <div class="drawer-toolbar">
+          <label class="compact-field">
+            <span data-i18n="mcp.preset">快速预设</span>
+            <select id="mcp-preset">
+              <option value="blank" data-i18n="mcp.preset.blank">空白</option>
+              <option value="stdio-node" data-i18n="mcp.preset.stdioNode">本地 Node stdio</option>
+              <option value="http-bearer" data-i18n="mcp.preset.httpBearer">远端 HTTP + Bearer</option>
+              <option value="sse-readonly" data-i18n="mcp.preset.sseReadonly">远端 SSE 只读</option>
+            </select>
+          </label>
+          <button id="apply-mcp-preset-button" class="ghost-button" type="button" data-i18n="mcp.presetApply">
+            应用预设
+          </button>
+        </div>
+        <form id="mcp-form" class="drawer-form">
+          <label>
+            <span data-i18n="field.name">名称</span>
+            <input id="mcp-name" type="text" data-i18n-placeholder="mcp.namePlaceholder" placeholder="filesystem" />
+            <small class="field-hint" data-i18n="mcp.nameHint">建议和服务职责一致，后续工具名会以它作为前缀或分组提示。</small>
+          </label>
+          <label>
+            <span data-i18n="mcp.transport">传输方式</span>
+            <select id="mcp-transport">
+              <option value="stdio">stdio</option>
+              <option value="http">http</option>
+              <option value="sse">sse</option>
+              <option value="ws">ws</option>
+            </select>
+          </label><label id="mcp-command-group">
+            <span data-i18n="mcp.command">命令</span>
+            <input id="mcp-command" type="text" placeholder="node server.js" />
+            <small class="field-hint" data-i18n="mcp.commandHint">stdio 模式下填写启动命令，参数单独填在下方。</small>
+          </label><label id="mcp-args-group">
+            <span data-i18n="mcp.args">参数</span>
+            <input id="mcp-args" type="text" placeholder="arg1, arg2" />
+            <small class="field-hint" data-i18n="mcp.argsHint">使用逗号分隔，保存时会拆成参数数组。</small>
+          </label><label id="mcp-endpoint-group">
+            <span data-i18n="mcp.endpoint">地址</span>
+            <input id="mcp-endpoint" type="text" placeholder="http://127.0.0.1:3000/mcp" />
+            <small class="field-hint" data-i18n="mcp.endpointHint">http / sse / ws 都走这里，填写完整服务地址。</small>
+          </label>
+          <details class="drawer-advanced"><summary data-i18n="settings.advancedOptions">高级属性</summary>
+
+
+
+
+
+
+          <label>
+            <span data-i18n="field.timeoutMs">超时毫秒</span>
+            <input id="mcp-timeout-ms" type="number" min="1000" />
+            <small class="field-hint" data-i18n="mcp.timeoutHint">超时主要用于工具发现和调用等待，不改底层 transport 逻辑。</small>
+          </label>
+          <label>
+            <span data-i18n="mcp.auth">认证</span>
+            <select id="mcp-auth-type">
+              <option value="none" data-i18n="mcp.auth.none">无</option>
+              <option value="bearer-env" data-i18n="mcp.auth.env">Bearer 环境变量</option>
+              <option value="bearer-file" data-i18n="mcp.auth.file">Bearer 文件</option>
+            </select>
+            <small class="field-hint" data-i18n="mcp.authModeHint">只有需要壳层代带 Bearer Token 时再配置认证方式。</small>
+          </label>
+          <label id="mcp-token-env-group">
+            <span data-i18n="mcp.tokenEnv">Token 环境变量</span>
+            <input id="mcp-token-env" type="text" />
+          </label>
+          <label id="mcp-token-path-group">
+            <span data-i18n="mcp.tokenPath">Token 文件路径</span>
+            <input id="mcp-token-path" type="text" />
+          </label>
+          </details>
+          <div class="drawer-actions">
+            <button class="primary-button" type="submit" data-i18n="mcp.save">保存 MCP</button>
+            <button id="reset-mcp-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
+            <button id="delete-mcp-button" class="ghost-button" type="button" data-i18n="common.delete">删除</button>
+          </div>
+        </form>
+      </section>
+      <section id="drawer-remote-panel" class="drawer-panel is-hidden">
+          <section id="settings-acp-panel" class="settings-extension">
             <header class="collection-header acp-section-header">
               <div>
                 <h3 data-i18n="acp.sectionChannelTitle">1. 渠道配置</h3>
@@ -882,382 +1209,58 @@
             </div>
           </section>
 
-          <section id="settings-environment-panel" class="settings-panel is-hidden">
-            <div class="settings-card-list">
-              <article id="locale-card" class="settings-card">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="locale.title">界面语言</h3>
-                    <p class="settings-card-copy" data-i18n="locale.copy">默认中文，可在中英文之间快速切换。</p>
-                  </div>
-                  <button id="locale-card-button" class="ghost-button" type="button" data-i18n="locale.switch">切换语言</button>
+                </section>
+      <section id="drawer-memory-new-panel" class="drawer-panel is-hidden">
+                <form id="memory-remember-form" class="drawer-form memory-new-form">
+                  <label class="compact-field compact-field--select">
+                    <span data-i18n="memory.rememberDestination">读取方式</span>
+                    <select id="memory-remember-destination">
+                      <option value="projectNote" data-i18n="memory.rememberNote">项目 · 按需召回</option>
+                      <option value="projectFixed" data-i18n="memory.rememberFixed">项目 · 每轮加载</option>
+                      <option value="personal" data-i18n="memory.rememberPersonal">个人 · 每轮加载</option>
+                    </select>
+                  </label>
+                  <label class="compact-field compact-field--grow">
+                    <span data-i18n="memory.rememberContent">记忆内容</span>
+                    <textarea id="memory-remember-content" rows="7" required></textarea>
+                  </label>
+                  <details id="memory-named-options">
+                    <summary data-i18n="memory.createPath">指定文件名</summary>
+                <div class="drawer-form memory-new-form">
+                  <label class="compact-field compact-field--select">
+                    <span data-i18n="memory.createScope">新建到</span>
+                    <select id="memory-create-scope">
+                      <option value="project" data-i18n="memory.scope.project">项目</option>
+                      <option value="team" data-i18n="memory.scope.team">团队</option>
+                    </select>
+                  </label>
+                  <label class="compact-field compact-field--grow">
+                    <span data-i18n="memory.createPath">文件名</span>
+                    <input id="memory-create-path" type="text" data-i18n-placeholder="memory.createPathPlaceholder" placeholder="decisions/api-routing.md" />
+                  </label>
                 </div>
-                <dl class="meta-list">
-                  <div>
-                    <dt data-i18n="locale.current">当前语言</dt>
-                    <dd id="locale-current-value">中文</dd>
-                  </div>
-                </dl>
-              </article>
 
-              <article id="paths-card" class="settings-card settings-card--wide">
-                <div class="settings-card-header">
-                  <div>
-                    <h3 data-i18n="settings.pathsTitle">项目路径</h3>
-                    <p class="settings-card-copy" data-i18n="settings.pathsCopy">把最常用的配置和 Skills 路径直接放到这里，避免来回找文件。</p>
-                  </div>
+                  </details>
+                  <button class="primary-button" type="submit" data-i18n="memory.remember">记住</button>
+                </form>
+      </section>
+      <section id="drawer-goals-panel" class="drawer-panel is-hidden">
+        <form id="memory-goals-form" class="drawer-form">
+          <label><span>DREAM.md</span><textarea name="content" rows="14" required></textarea></label>
+          <button class="primary-button" type="submit" data-i18n="common.save">保存</button>
+        </form>
+      </section>
+      <section id="drawer-memory-help" class="drawer-panel is-hidden">
+            <article id="memory-guide-panel" class="settings-card memory-guide-panel">
+              <div class="settings-card-header">
+                <div>
+                  <h3 data-i18n="memory.guideTitle">记忆原理与用法</h3>
+                  <p class="settings-card-copy" data-i18n="memory.guideCopy">先看这里，再去编辑记忆文档，会更容易理解每一类该写什么。</p>
                 </div>
-                <dl class="meta-list">
-                  <div>
-                    <dt data-i18n="settings.configPath">配置文件</dt>
-                    <dd id="settings-file-path">-</dd>
-                  </div>
-                  <div>
-                    <dt data-i18n="settings.skillsPath">Skills 目录</dt>
-                    <dd id="skills-dir-path">-</dd>
-                  </div>
-                </dl>
-                <div class="page-actions settings-card-actions">
-                  <button id="copy-settings-path-button" class="ghost-button" type="button" data-i18n="settings.copyConfigPath">
-                    复制配置路径
-                  </button>
-                  <button id="copy-skills-dir-button" class="ghost-button" type="button" data-i18n="settings.copySkillsDir">
-                    复制 Skills 路径
-                  </button>
-                  <button id="settings-new-skill-button" class="ghost-button" type="button" data-i18n="settings.newSkillShortcut">
-                    新建 Skill
-                  </button>
-                </div>
-              </article>
-            </div>
-          </section>
-        </section>
-      </section>
-    </main>
-
-    <div id="drawer-overlay" class="drawer-overlay is-hidden"></div>
-    <aside id="settings-drawer" class="settings-drawer is-hidden" aria-hidden="true">
-      <div class="drawer-header">
-        <div>
-          <p class="page-kicker" data-i18n="drawer.kicker">编辑器</p>
-          <h2 id="drawer-title">编辑 Provider</h2>
-        </div>
-        <button id="close-drawer-button" class="icon-button" type="button" aria-label="Close drawer" data-i18n-title="common.close">&#10005;</button>
-      </div>
-
-      <p id="drawer-status" class="drawer-status">就绪。</p>
-
-      <section id="drawer-provider-panel" class="drawer-panel">
-        <p id="provider-profile-state" class="drawer-note">创建新的 Provider 配置档。</p>
-        <p id="provider-form-note" class="drawer-note">保存的是 Provider 配置档；勾选启用后，当前项目运行时会切换到这个档位。</p>
-        <form id="provider-form" class="drawer-form">
-          <label>
-            <span data-i18n="providerProfiles.label">配置档名称</span>
-            <input
-              id="provider-profile-label"
-              name="profileLabel"
-              type="text"
-              data-i18n-placeholder="providerProfiles.labelPlaceholder"
-              placeholder="OpenAI 默认"
-            />
-            <small class="field-hint" data-i18n="providerProfiles.labelHint">用来区分不同 API 提供商和环境，推荐写清用途。</small>
-          </label>
-          <label>
-            <span data-i18n="field.model">模型</span>
-            <input
-              id="provider-model"
-              name="model"
-              type="text"
-              data-i18n-placeholder="provider.modelPlaceholder"
-              placeholder="claude-sonnet-4-5"
-            />
-            <small class="field-hint" data-i18n="provider.modelHint">直接用于当前壳层发起的会话请求，不改后端主循环默认值。</small>
-          </label>
-          <label>
-            <span data-i18n="provider.label">Provider 标签</span>
-            <input
-              id="provider-name"
-              name="name"
-              type="text"
-              data-i18n-placeholder="provider.namePlaceholder"
-              placeholder="openai-compatible"
-            />
-            <small class="field-hint" data-i18n="provider.nameHint">用来区分供应商或路由，不会改底层运行时结构。</small>
-          </label>
-          <label>
-            <span data-i18n="provider.apiKey">API Key</span>
-            <div class="secure-input-row">
-              <input
-                id="provider-api-key"
-                name="apiKey"
-                type="password"
-                autocomplete="off"
-                data-i18n-placeholder="provider.apiKeyPlaceholder"
-                placeholder="sk-..."
-              />
-              <button id="provider-api-key-visibility-button" class="ghost-button" type="button" data-i18n="provider.apiKeyReveal">
-                显示
-              </button>
-            </div>
-            <small class="field-hint" data-i18n="provider.apiKeyHint">直接填入可用的 API Key；壳层会在请求前自动接到运行环境里。</small>
-            <small id="provider-api-key-status" class="field-hint"></small>
-          </label>
-          <label id="provider-clear-api-key-row" class="toggle-chip toggle-chip--inline is-hidden">
-            <input id="provider-clear-api-key" type="checkbox" />
-            <span data-i18n="provider.apiKeyClear">保存时清空当前 API Key</span>
-          </label>
-          <label>
-            <span data-i18n="field.baseUrl">Base URL</span>
-            <input
-              id="provider-base-url"
-              name="baseUrl"
-              type="text"
-              data-i18n-placeholder="provider.baseUrlPlaceholder"
-              placeholder="https://api.openai.com/v1"
-            />
-            <small class="field-hint" data-i18n="provider.baseUrlHint">填写兼容接口根地址；如果走官方默认地址，可保留默认值。</small>
-          </label>
-          <label>
-            <span data-i18n="provider.baseUrlEnv">Base URL 环境变量</span>
-            <input
-              id="provider-base-url-env"
-              name="baseUrlEnv"
-              type="text"
-              data-i18n-placeholder="provider.baseUrlEnvPlaceholder"
-              placeholder="OPENAI_BASE_URL"
-            />
-            <small class="field-hint" data-i18n="provider.baseUrlEnvHint">如果你会在不同环境之间切换地址，可以只在这里保存变量名。</small>
-          </label>
-          <label>
-            <span data-i18n="field.timeoutMs">超时毫秒</span>
-            <input id="provider-timeout-ms" name="timeoutMs" type="number" min="1000" />
-            <small class="field-hint" data-i18n="provider.timeoutHint">请求超时只影响这层壳子的请求等待时间。</small>
-          </label>
-          <label>
-            <span data-i18n="provider.maxRetries">临时错误重试次数</span>
-            <input id="provider-max-retries" name="maxRetries" type="number" min="0" max="5" step="1" value="2" />
-            <small class="field-hint" data-i18n="provider.maxRetriesHint">默认重试 2 次。仅重试连接失败、HTTP 408/409/429 和 5xx；已经开始输出的流不会自动重放。</small>
-          </label>
-          <label class="toggle-chip toggle-chip--inline">
-            <input id="provider-streaming" name="streaming" type="checkbox" checked />
-            <span data-i18n="provider.streaming">流式输出</span>
-          </label>
-          <label><span data-i18n="provider.contextWindow">上下文窗口（tokens）</span><input id="provider-context-window" type="number" min="1" step="1" placeholder="200000" /><small class="field-hint" data-i18n="provider.contextWindowHint">填写服务商公布的模型容量。留空使用项目设置。</small></label>
-          <label><span data-i18n="provider.requestConcurrency">服务商共享并发请求上限</span><input id="provider-request-concurrency" type="number" min="1" max="4096" step="1" value="64" /></label>
-          <label><span data-i18n="provider.outputLimit">最大输出（tokens）</span><input id="provider-output-limit" type="number" min="1" step="1" placeholder="8192" /></label>
-          <label><span data-i18n="provider.images">图片输入</span><select id="provider-images"><option value="" data-i18n="provider.imagesAuto">未指定</option><option value="true" data-i18n="provider.imagesYes">支持</option><option value="false" data-i18n="provider.imagesNo">不支持</option></select></label>
-          <label class="toggle-chip toggle-chip--inline"><input id="provider-reasoning-replay" type="checkbox" /><span data-i18n="provider.reasoningReplay">接口要求回传 reasoning_content（含空值）</span></label>
-          <label class="toggle-chip toggle-chip--inline">
-            <input id="provider-profile-activate" type="checkbox" checked />
-            <span data-i18n="providerProfiles.activate">保存后设为当前启用</span>
-          </label>
-          <div class="drawer-actions">
-            <button class="primary-button" type="submit" data-i18n="providerProfiles.save">保存配置档</button>
-            <button id="reset-provider-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
-            <button id="delete-provider-profile-button" class="ghost-button ghost-button--danger" type="button" data-i18n="common.delete">
-              删除
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <section id="drawer-channel-panel" class="drawer-panel is-hidden">
-        <p id="channel-editor-state" class="drawer-note">编辑 Discord 渠道。</p>
-        <p id="channel-form-note" class="drawer-note">这里不再单独做启用开关。保存后会根据配置自动生效：填好服务器 ID 和 Token 就开始轮询；清空其一即可停用。后续微信、Telegram 也会放在这里管理。</p>
-        <form id="channel-form" class="drawer-form">
-          <label>
-            <span data-i18n="acp.channelType">渠道类型</span>
-            <input id="channel-type" type="text" value="Discord" readonly />
-            <small class="field-hint" data-i18n="acp.channelTypeHint">当前只有 Discord，一个机器人就能同时支持普通助理模式和 ACP 直连模式。</small>
-          </label>
-          <label>
-            <span data-i18n="acp.discordToken">Discord 机器人 Token</span>
-            <input
-              id="channel-discord-token"
-              type="password"
-              autocomplete="off"
-              data-i18n-placeholder="acp.discordTokenPlaceholder"
-              placeholder="Bot token"
-            />
-            <small class="field-hint" data-i18n="acp.discordTokenHint">这里直接填写机器人的 Token。系统会自动优先读取内置环境变量 `DISCORD_BOT_TOKEN`，不需要额外填写变量名。</small>
-          </label>
-          <label>
-            <span data-i18n="acp.discordGuildId">服务器 ID</span>
-            <input id="channel-discord-guild-id" type="text" placeholder="123456789012345678" />
-            <small class="field-hint" data-i18n="acp.channelGuildHint">保存后会自动开始监听这个服务器下的频道和线程。</small>
-          </label>
-          <label>
-            <span data-i18n="acp.pollMs">轮询间隔（毫秒）</span>
-            <input id="channel-discord-poll-ms" type="number" min="1000" step="1000" placeholder="5000" />
-            <small class="field-hint" data-i18n="acp.channelPollHint">一般保持 5000 即可；更小会更快，但请求也会更多。</small>
-          </label>
-          <div class="drawer-actions">
-            <button id="save-channel-button" class="primary-button" type="submit" data-i18n="acp.channelSave">保存渠道配置</button>
-            <button id="reset-channel-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
-          </div>
-        </form>
-      </section>
-
-      <section id="drawer-skill-panel" class="drawer-panel is-hidden">
-        <p id="skill-editor-state" class="drawer-note">创建新的项目 Skill。</p>
-        <p id="skill-form-note" class="drawer-note">Skill 内容会写入项目目录下的 `.opencowork/skills`，路径和允许工具会影响自动激活。</p>
-        <div class="drawer-toolbar">
-          <label class="compact-field">
-            <span data-i18n="skill.template">内容模板</span>
-            <select id="skill-template">
-              <option value="blank" data-i18n="skill.template.blank">空白</option>
-              <option value="basic" data-i18n="skill.template.basic">基础技能</option>
-              <option value="file" data-i18n="skill.template.file">文件处理</option>
-              <option value="review" data-i18n="skill.template.review">代码审查</option>
-            </select>
-          </label>
-          <button id="apply-skill-template-button" class="ghost-button" type="button" data-i18n="skill.templateApply">
-            填入模板
-          </button>
-        </div>
-        <form id="skill-form" class="drawer-form">
-          <label>
-            <span data-i18n="field.name">名称</span>
-            <input id="skill-name" type="text" data-i18n-placeholder="skill.namePlaceholder" placeholder="review-rust-runtime" />
-            <small class="field-hint" data-i18n="skill.nameHint">名称会影响 slug 和文件夹名，尽量保持稳定。</small>
-          </label>
-          <label>
-            <span data-i18n="field.description">描述</span>
-            <input id="skill-description" type="text" />
-          </label>
-          <label>
-            <span data-i18n="skill.when">适用场景</span>
-            <input id="skill-when" type="text" />
-            <small class="field-hint" data-i18n="skill.whenHint">这里写清楚触发时机，后续给模型展示的 listing 会优先用这段。</small>
-          </label>
-          <label>
-            <span data-i18n="skill.argumentHint">参数提示</span>
-            <input id="skill-argument-hint" type="text" />
-          </label>
-          <label>
-            <span data-i18n="skill.allowedTools">允许工具</span>
-            <input id="skill-tools" type="text" placeholder="read_file, edit_file" />
-            <small class="field-hint" data-i18n="skill.toolsHint">逗号分隔。这里只限制 skill 暴露给子流程的工具面。</small>
-          </label>
-          <label>
-            <span data-i18n="skill.paths">触发路径</span>
-            <input id="skill-paths" type="text" placeholder="crates/**, src/**" />
-            <small class="field-hint" data-i18n="skill.pathsHint">命中文件路径后，skill 会在同一轮或下一轮自动回注到上下文。</small>
-          </label>
-          <label>
-            <span data-i18n="skill.context">执行上下文</span>
-            <select id="skill-context">
-              <option value="" data-i18n="context.default">默认</option>
-              <option value="current" data-i18n="context.current">当前</option>
-              <option value="fork" data-i18n="context.fork">分叉</option>
-            </select>
-            <small class="field-hint" data-i18n="skill.contextHint">只有需要和主会话隔离时才用 fork。</small>
-          </label>
-          <label>
-            <span data-i18n="skill.version">版本</span>
-            <input id="skill-version" type="text" />
-          </label>
-          <label>
-            <span data-i18n="skill.agent">Agent</span>
-            <input id="skill-agent" type="text" />
-          </label>
-          <label>
-            <span data-i18n="field.model">模型</span>
-            <input id="skill-model" type="text" />
-          </label>
-          <label>
-            <span data-i18n="skill.effort">推理强度</span>
-            <input id="skill-effort" type="text" />
-          </label>
-          <label>
-            <span data-i18n="skill.body">内容</span>
-            <textarea id="skill-content" rows="10"></textarea>
-            <small class="field-hint" data-i18n="skill.bodyHint">这里保存真正写进 SKILL.md 的内容，可以直接写步骤、规则和边界。</small>
-          </label>
-          <div class="drawer-actions">
-            <button class="primary-button" type="submit" data-i18n="skill.save">保存 Skill</button>
-            <button id="reset-skill-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
-            <button id="delete-skill-button" class="ghost-button" type="button" data-i18n="common.delete">删除</button>
-          </div>
-        </form>
-      </section>
-
-      <section id="drawer-mcp-panel" class="drawer-panel is-hidden">
-        <p id="mcp-editor-state" class="drawer-note">创建新的 MCP 服务项。</p>
-        <p id="mcp-transport-hint" class="drawer-note">stdio 模式使用本地命令启动服务，通常需要填写命令和参数。</p>
-        <p id="mcp-auth-hint" class="drawer-note">当前不附带认证信息。</p>
-        <div class="drawer-toolbar">
-          <label class="compact-field">
-            <span data-i18n="mcp.preset">快速预设</span>
-            <select id="mcp-preset">
-              <option value="blank" data-i18n="mcp.preset.blank">空白</option>
-              <option value="stdio-node" data-i18n="mcp.preset.stdioNode">本地 Node stdio</option>
-              <option value="http-bearer" data-i18n="mcp.preset.httpBearer">远端 HTTP + Bearer</option>
-              <option value="sse-readonly" data-i18n="mcp.preset.sseReadonly">远端 SSE 只读</option>
-            </select>
-          </label>
-          <button id="apply-mcp-preset-button" class="ghost-button" type="button" data-i18n="mcp.presetApply">
-            应用预设
-          </button>
-        </div>
-        <form id="mcp-form" class="drawer-form">
-          <label>
-            <span data-i18n="field.name">名称</span>
-            <input id="mcp-name" type="text" data-i18n-placeholder="mcp.namePlaceholder" placeholder="filesystem" />
-            <small class="field-hint" data-i18n="mcp.nameHint">建议和服务职责一致，后续工具名会以它作为前缀或分组提示。</small>
-          </label>
-          <label>
-            <span data-i18n="mcp.transport">传输方式</span>
-            <select id="mcp-transport">
-              <option value="stdio">stdio</option>
-              <option value="http">http</option>
-              <option value="sse">sse</option>
-              <option value="ws">ws</option>
-            </select>
-          </label>
-          <label id="mcp-command-group">
-            <span data-i18n="mcp.command">命令</span>
-            <input id="mcp-command" type="text" placeholder="node server.js" />
-            <small class="field-hint" data-i18n="mcp.commandHint">stdio 模式下填写启动命令，参数单独填在下方。</small>
-          </label>
-          <label id="mcp-args-group">
-            <span data-i18n="mcp.args">参数</span>
-            <input id="mcp-args" type="text" placeholder="arg1, arg2" />
-            <small class="field-hint" data-i18n="mcp.argsHint">使用逗号分隔，保存时会拆成参数数组。</small>
-          </label>
-          <label id="mcp-endpoint-group">
-            <span data-i18n="mcp.endpoint">地址</span>
-            <input id="mcp-endpoint" type="text" placeholder="http://127.0.0.1:3000/mcp" />
-            <small class="field-hint" data-i18n="mcp.endpointHint">http / sse / ws 都走这里，填写完整服务地址。</small>
-          </label>
-          <label>
-            <span data-i18n="field.timeoutMs">超时毫秒</span>
-            <input id="mcp-timeout-ms" type="number" min="1000" />
-            <small class="field-hint" data-i18n="mcp.timeoutHint">超时主要用于工具发现和调用等待，不改底层 transport 逻辑。</small>
-          </label>
-          <label>
-            <span data-i18n="mcp.auth">认证</span>
-            <select id="mcp-auth-type">
-              <option value="none" data-i18n="mcp.auth.none">无</option>
-              <option value="bearer-env" data-i18n="mcp.auth.env">Bearer 环境变量</option>
-              <option value="bearer-file" data-i18n="mcp.auth.file">Bearer 文件</option>
-            </select>
-            <small class="field-hint" data-i18n="mcp.authModeHint">只有需要壳层代带 Bearer Token 时再配置认证方式。</small>
-          </label>
-          <label id="mcp-token-env-group">
-            <span data-i18n="mcp.tokenEnv">Token 环境变量</span>
-            <input id="mcp-token-env" type="text" />
-          </label>
-          <label id="mcp-token-path-group">
-            <span data-i18n="mcp.tokenPath">Token 文件路径</span>
-            <input id="mcp-token-path" type="text" />
-          </label>
-          <div class="drawer-actions">
-            <button class="primary-button" type="submit" data-i18n="mcp.save">保存 MCP</button>
-            <button id="reset-mcp-button" class="ghost-button" type="button" data-i18n="common.reset">重置</button>
-            <button id="delete-mcp-button" class="ghost-button" type="button" data-i18n="common.delete">删除</button>
-          </div>
-        </form>
+              </div>
+              <div id="memory-guide-grid" class="memory-guide-grid"></div>
+              <div id="memory-guide-steps" class="memory-guide-steps"></div>
+            </article>
       </section>
     </aside>
 

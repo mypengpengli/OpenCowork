@@ -1,4 +1,4 @@
-export function initMemoryLibrary({ root, request, state, documents, refreshMemory, openDocument, editGoals, openSession, openExcerpt, openOriginal, askMaterial }) {
+export function initMemoryLibrary({ root, request, state, documents, refreshMemory, openDocument, openSession, openExcerpt, openOriginal, askMaterial }) {
   const tr = (zh, en) => state.locale === 'zh' ? zh : en
   function el(tag, text = '', className = '') {
     const item = document.createElement(tag)
@@ -24,22 +24,40 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
   function post(path, body) {
     return request(path, { method: 'POST', body: JSON.stringify(body) })
   }
-  function section(title) {
-    const detail = el('details', '', 'settings-card')
-    const summary = el('summary', title)
+  const navigation = el('div', '', 'memory-tabs')
+  navigation.setAttribute('role', 'tablist')
+  navigation.setAttribute('aria-label', tr('记忆库', 'Memory library'))
+  root.append(navigation)
+  const notes = document.querySelector('#memory-notes-panel')
+  const notesButton = el('button', tr('笔记', 'Notes'))
+  notesButton.type = 'button'
+  notesButton.setAttribute('role', 'tab')
+  notesButton.setAttribute('aria-controls', notes.id)
+  navigation.append(notesButton)
+  let selected = 'notes'
+  function section(key, title) {
+    const detail = el('section', '', 'settings-card')
+    detail.id = 'memory-tab-' + key
+    detail.setAttribute('role', 'tabpanel')
+    detail.hidden = true
+    const summary = el('button', title)
+    summary.type = 'button'
+    summary.setAttribute('role', 'tab')
+    summary.setAttribute('aria-controls', detail.id)
+    navigation.append(summary)
     const body = el('div', '', 'settings-list')
-    detail.append(summary, body)
+    detail.append(body)
     root.append(detail)
-    return { detail, summary, body }
+    return { key, detail, summary, body }
   }
 
-  const inbox = section(tr('待审核记忆', 'Memory inbox'))
-  const dreams = section(tr('整理记录', 'Memory organization'))
-  const materials = section(tr('资料与日志', 'Materials and logs'))
-  const wiki = section(tr('项目 Wiki', 'Project Wiki'))
+  const inbox = section('inbox', tr('待审核', 'Review'))
+  const dreams = section('dreams', tr('整理记录', 'Memory organization'))
+  const materials = section('materials', tr('资料', 'Materials'))
+  const wiki = section('wiki', 'Wiki')
   const feedback = el('p', '', 'drawer-note')
   feedback.setAttribute('role', 'status')
-  root.prepend(feedback)
+  navigation.after(feedback)
 
   async function refreshInbox() {
     const [candidates, queue, organization] = await Promise.all([
@@ -48,14 +66,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       request('/api/memory/dream'),
     ])
     const body = inbox.body
-    body.replaceChildren(row(
-      button(tr('刷新', 'Refresh'), refreshInbox),
-      button(queue.enabled ? tr('关闭后台提炼', 'Disable extraction') : tr('开启后台提炼', 'Enable extraction'), async () => {
-        const features = await request('/api/features')
-        await post('/api/features', { computerEnabled: features.computerEnabled, backgroundMemoryEnabled: !queue.enabled })
-        await refreshInbox()
-      }),
-    ))
+    body.replaceChildren(row(button(tr('刷新', 'Refresh'), refreshInbox)))
     body.append(el('p', `${tr('后台状态', 'Background status')} · ${queue.enabled ? queue.state : tr('已关闭', 'Off')} · ${tr('待处理', 'Pending')} ${queue.pending || 0}`))
     for (const job of queue.failed || []) {
       body.append(row(el('span', job.error), button(tr('重试', 'Retry'), async () => {
@@ -63,6 +74,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
         await refreshInbox()
       })))
     }
+    setPendingCount(candidates.length + organization.pending.length)
     if (!candidates.length && !organization.pending.length) body.append(el('p', tr('没有待审核记忆。', 'No memories awaiting review.')))
     for (const candidate of candidates) {
       const card = el('article', '', 'settings-list-card')
@@ -114,56 +126,14 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     const latest = data.runs[0]
     const count = latest?.changed || 0
     dreams.summary.textContent = count ? `${tr('整理记录', 'Memory organization')} · ${count}` : tr('整理记录', 'Memory organization')
-    if (!dreams.detail.open) return
+    if (selected !== "dreams") return
     const body = dreams.body
-    const policy = el('select', '', 'memory-library-input')
-    policy.setAttribute('aria-label', tr('记忆写入档位', 'Memory write policy'))
-    for (const [name, label] of [
-      ['autonomous', tr('自主', 'Autonomous')], ['balanced', tr('平衡', 'Balanced')], ['conservative', tr('保守', 'Conservative')],
-    ]) policy.add(new Option(label, name))
-    policy.value = data.policy
-    const guided = el('select', '', 'memory-library-input')
-    guided.setAttribute('aria-label', tr('老模型增强提示', 'Guidance for older models'))
-    for (const [value, label] of [['auto', tr('自动', 'Automatic')], ['true', tr('开启', 'On')], ['false', tr('关闭', 'Off')]]) guided.add(new Option(label, value))
-    guided.value = data.guidedPrompt == null ? 'auto' : String(data.guidedPrompt)
-    function field(label, type, value) {
-      const wrapper = el('label', label)
-      const input = el('input', '', 'memory-library-input')
-      input.type = type
-      if (type === 'checkbox') input.checked = value
-      else input.value = value
-      wrapper.append(input)
-      return [wrapper, input]
-    }
-    const [enabled, enabledInput] = field(tr('自动整理', 'Automatic organization'), 'checkbox', data.settings.enabled)
-    const [idle, idleInput] = field(tr('空闲分钟', 'Minutes idle'), 'number', data.settings.idleMinutes)
-    idleInput.min = 1
-    idleInput.max = 1440
-    const [daily, dailyInput] = field(tr('每天整理', 'Daily run'), 'checkbox', data.settings.daily)
-    const [time, timeInput] = field(tr('每日时间', 'Daily time'), 'time', data.settings.dailyTime)
-    const [timezone, timezoneInput] = field(tr('时区', 'Time zone'), 'text', data.settings.timezone)
-    const template = el('select', '', 'memory-library-input')
-    template.setAttribute('aria-label', tr('记忆目标模板', 'Memory goals template'))
-    template.add(new Option(tr('编程项目', 'Coding project'), 'coding'))
-    template.add(new Option(tr('个人助理', 'Personal assistant'), 'personal'))
-    template.value = data.settings.template
-    const save = button(tr('保存整理设置', 'Save organization settings'), async () => {
-      await post('/api/memory/preferences', {
-        policy: policy.value,
-        guidedPrompt: guided.value === 'auto' ? null : guided.value === 'true',
-        dreaming: { enabled: enabledInput.checked, idleMinutes: Number(idleInput.value), daily: dailyInput.checked, dailyTime: timeInput.value, timezone: timezoneInput.value, template: template.value },
-      })
-      feedback.textContent = tr('整理设置已保存', 'Organization settings saved')
-      await refreshDreams()
-    })
     const run = button(data.running ? tr('正在整理…', 'Organizing…') : tr('立即整理', 'Organize now'), async () => {
       await post('/api/memory/dream', {})
       await refreshDreams()
     })
     run.disabled = data.running
-    const goals = el('details')
-    goals.append(el('summary', 'DREAM.md'), el('pre', data.goals), button(tr('编辑目标', 'Edit goals'), () => editGoals(data.goals)))
-    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy, guided, template), row(enabled, idle, daily, time, timezone, save), goals)
+    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)))
     const undone = new Set(data.changes.filter(change => change.action === 'undo').map(change => change.related))
     const applied = data.changes.filter(change => change.status === 'applied' && ['edit', 'approve'].includes(change.action) && change.origin !== 'system' && !undone.has(change.id))
     const undo = async (id, action) => {
@@ -182,6 +152,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       if (record.error) detail.append(el('p', record.error))
       if (record.changed && record.status !== 'running') detail.append(button(tr('回滚本次整理', 'Roll back run'), () => undo(record.id, 'rollback')))
       for (const step of record.steps) {
+        for (const warning of step.warnings || []) detail.append(el('p', warning, 'settings-card-copy'))
         detail.append(el('p', `${stepLabels[step.step] || step.step} · ${step.changes.length} · ${step.elapsedMs} ms`))
         for (const change of step.changes) {
           const actions = [el('span', change.path)]
@@ -206,9 +177,11 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       body.append(detail)
     }
     clearTimeout(dreamPoll)
-    if (data.running) dreamPoll = setTimeout(() => refreshDreams().catch(error => { feedback.textContent = error.message }), 2000)
+    if (data.running && selected === "dreams") dreamPoll = setTimeout(() => refreshDreams().catch(error => { feedback.textContent = error.message }), 2000)
   }
 
+  const materialList = el('div', '', 'settings-list')
+  const hits = el('div', '', 'settings-list')
   const file = el('input')
   file.type = 'file'
   file.accept = '.pdf,.docx,.txt,.log,.md,.jsonl'
@@ -230,24 +203,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
   const through = el('input')
   through.type = 'date'
   through.setAttribute('aria-label', tr('结束日期', 'Through date'))
-  const retention = el('input')
-  retention.type = 'checkbox'
-  const retentionLabel = el('label')
-  const materialList = el('div', '', 'settings-list')
-  const hits = el('div', '', 'settings-list')
   const retained = el('small', tr('每次命令最多保留 16 MiB，有截断会标出。', 'Up to 16 MiB per command, with truncation marked.'))
-  retentionLabel.append(retention, document.createTextNode(tr(' 保留终端命令日志', ' Retain shell command logs')))
-  retention.onchange = async () => {
-    retention.disabled = true
-    const enabled = retention.checked
-    try {
-      const response = await post('/api/materials/retention', { enabled })
-      retention.checked = response.enabled
-    } catch (error) {
-      retention.checked = !enabled
-      feedback.textContent = error.message
-    } finally { retention.disabled = false }
-  }
   const upload = button(tr('导入原件', 'Import original'), async () => {
     if (!file.files[0]) { file.focus(); return }
     const input = file.files[0]
@@ -279,7 +235,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       hits.append(card)
     }
   }
-  const searchForm = el('form', '', 'drawer-toolbar')
+  const searchForm = el('form', '', 'memory-material-search')
   const submit = el('button', tr('搜索', 'Search'), 'primary-button')
   submit.type = 'submit'
   const dates = row()
@@ -288,7 +244,9 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     label.append(input)
     dates.append(label)
   }
-  searchForm.append(query, filter, typeFilter, dates, submit)
+  const searchFilters = el('details', '', 'memory-material-filters')
+  searchFilters.append(el('summary', tr('筛选资料', 'Filter materials')), row(filter, typeFilter), dates)
+  searchForm.append(row(query, submit), searchFilters)
   searchForm.onsubmit = async event => {
     event.preventDefault()
     submit.disabled = true
@@ -302,12 +260,11 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       await refreshMaterials()
       feedback.textContent = tr('索引重建完成。', 'Index rebuilt.')
     })),
-    row(retentionLabel, retained), searchForm, hits, materialList,
+    retained, searchForm, hits, materialList,
   )
 
   async function refreshMaterials() {
-    const [items, prefs] = await Promise.all([request('/api/materials'), request('/api/materials/retention')])
-    retention.checked = prefs.enabled
+    const items = await request('/api/materials')
     const selected = filter.value
     filter.replaceChildren(new Option(tr('当前版本', 'Current versions'), ''))
     materialList.replaceChildren()
@@ -364,24 +321,67 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
   }
 
   const view = [
-    [inbox, refreshInbox, '待审核记忆', 'Memory inbox'],
-    [dreams, refreshDreams, '整理记录', 'Memory organization'],
-    [materials, refreshMaterials, '资料与日志', 'Materials and logs'],
-    [wiki, refreshWiki, '项目 Wiki', 'Project Wiki'],
+    [inbox, refreshInbox, '待审核', 'Review'],
+    [wiki, refreshWiki, 'Wiki', 'Wiki'],
+    [materials, refreshMaterials, '资料', 'Materials'],
+    [dreams, refreshDreams, '整理记录', 'Organization'],
   ]
-  for (const [panel, refresh] of view) {
-    panel.detail.ontoggle = () => {
-      if (panel === dreams && !panel.detail.open) clearTimeout(dreamPoll)
-      if (panel.detail.open) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
+  function setPendingCount(count) {
+    const badge = document.querySelector('#memory-nav-count')
+    badge.hidden = !count
+    badge.textContent = String(count)
+    inbox.summary.textContent = tr('待审核', 'Review') + (count ? ' · ' + count : '')
+  }
+  async function refreshBadge() {
+    const [candidates, organization] = await Promise.all([request('/api/memory/inbox'), request('/api/memory/dream?summary=true')])
+    setPendingCount(candidates.length + (organization.pendingCount ?? organization.pending?.length ?? 0))
+  }
+  function select(key) {
+    if (key !== selected) feedback.textContent = ''
+    selected = key
+    notes.hidden = key !== 'notes'
+    notesButton.setAttribute('aria-selected', String(!notes.hidden))
+    notesButton.tabIndex = notes.hidden ? -1 : 0
+    clearTimeout(dreamPoll)
+    for (const [panel, refresh] of view) {
+      panel.detail.hidden = panel.key !== key
+      panel.summary.setAttribute('aria-selected', String(!panel.detail.hidden))
+      panel.summary.tabIndex = panel.detail.hidden ? -1 : 0
+      if (!panel.detail.hidden) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
     }
   }
+  notes.setAttribute('role', 'tabpanel')
+  notesButton.id = 'memory-notes-tab'
+  notes.setAttribute('aria-labelledby', notesButton.id)
+  for (const [panel] of view) {
+    panel.summary.id = panel.detail.id + '-button'
+    panel.detail.setAttribute('aria-labelledby', panel.summary.id)
+    navigation.append(panel.summary)
+  }
+  notesButton.addEventListener('click', () => select('notes'))
+  for (const [panel] of view) panel.summary.addEventListener('click', () => select(panel.key))
+  navigation.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    const buttons = Array.from(navigation.querySelectorAll('button'))
+    if (!buttons.includes(event.target)) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (buttons.indexOf(event.target) + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length
+    buttons[next].click()
+    buttons[next].focus()
+  })
+  select('notes')
+  const badgeTimer = setInterval(() => { if (!document.hidden) refreshBadge().catch(() => {}) }, 20000)
+  window.addEventListener('pagehide', () => clearInterval(badgeTimer), { once: true })
+  refreshBadge().catch(() => {})
   return {
-    refreshWiki() { if (wiki.detail.open) refreshWiki() },
+    select,
+    refreshBadge,
+    refreshWiki() { if (selected === 'wiki') refreshWiki() },
     refresh() {
-      for (const [panel, refresh, zh, en] of view) {
-        panel.summary.textContent = tr(zh, en)
-        if (panel.detail.open || panel === dreams) Promise.resolve(refresh()).catch(error => { feedback.textContent = error.message })
-      }
+      notesButton.textContent = tr('笔记', 'Notes')
+      for (const [panel, , zh, en] of view) panel.summary.textContent = tr(zh, en)
+      select(selected)
+      refreshBadge().catch(() => {})
     },
   }
 }

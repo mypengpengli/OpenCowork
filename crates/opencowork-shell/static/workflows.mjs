@@ -1,4 +1,4 @@
-import { createUi, executionRanges } from '/ui-controls.mjs'
+import { createUi } from '/ui-controls.mjs'
 export function initWorkflows({ state, request, composer, status, prepareTask, openSession }) {
   const ui = createUi(state, status), { el, tr, bind } = ui
   const call = (path, data) => request(path, { method: 'POST', body: JSON.stringify(data) })
@@ -82,54 +82,12 @@ export function initWorkflows({ state, request, composer, status, prepareTask, o
   refreshTakeover().catch(error => { controlButton.textContent = tr('电脑控制：读取失败', 'Computer control: unavailable'); controlButton.title = error.message })
   host.append(takeover, goalPanel)
 
-  const settings = el('article', '', 'settings-card workflow-settings'); settings.append(el('h3', '自动执行与模型能力'))
-  const advanced = detail('高级设置：预算与后台模型')
-  const fields = { maxIterations: ['模型迭代上限（0 为不限）', 0], maxTokens: ['单段自动续跑 token 阈值', 250000], maxSeconds: ['单段自动续跑秒数', 900], repeatedResults: ['连续无进展停止阈值', 3], maxOutputTokens: ['单次最大输出 token', 8192] }
-  const values = {}
-  advanced.append(el('p', '默认不限模型迭代次数，可填写正整数设置上限。达到单段时间或 token 阈值时保存进度并自动继续；连续无进展时停止，也可随时点击停止。', 'settings-card-copy'))
-  for (const [key, [name, value]] of Object.entries(fields)) { values[key] = input(name, 'number', value); const [min, max] = executionRanges[key]; values[key].min = String(min); values[key].max = String(max); values[key].step = '1'; values[key].required = true; advanced.append(label(name, values[key])) }
-  const background = input('后台模型名称（留空跟随当前模型）'), reasoning = el('select'); bind(reasoning, '推理强度', 'aria-label'); background.maxLength = 200
-  for (const [value, name] of [['', '推理强度：提供方默认'], ['none', '无'], ['minimal', '最少'], ['low', '低'], ['medium', '中'], ['high', '高']]) { const n = el('option', name); n.value = value; reasoning.append(n) }
   const quickReasoning = document.querySelector('#composer-reasoning')
   bind(quickReasoning, '推理强度', 'aria-label'); bind(quickReasoning, '推理强度', 'title')
-  for (const [value, name] of [['', tr('默认', 'Default')], ['none', '无'], ['minimal', '最少'], ['low', '低'], ['medium', '中'], ['high', '高']]) { const n = el('option', name); n.value = value; quickReasoning.append(n) }
-  let executionReady = false, savedReasoning = ''
-  quickReasoning.addEventListener('change', async () => {
-    if (state.sending || quickReasoning.dataset.busy) return
-    quickReasoning.dataset.busy = 'true'; updateControls(); window.dispatchEvent(new Event('opencowork:composer-state'))
-    try {
-      // Fetch the current budgets so changing effort never resets them.
-      const current = await request('/api/execution-settings')
-      const effective = await call('/api/execution-settings', { execution: { ...current.execution, reasoningEffort: quickReasoning.value } })
-      savedReasoning = effective.reasoningEffort || ''; reasoning.value = savedReasoning
-      status(tr('已保存，新回合生效。'))
-    } catch (e) { status(e.message, true) }
-    finally { quickReasoning.value = savedReasoning; delete quickReasoning.dataset.busy; updateControls(); window.dispatchEvent(new Event('opencowork:composer-state')); composer.focus() }
-  })
-  const browser = input('浏览器工具', 'checkbox'), learn = input('生成技能候选', 'checkbox'), auto = input('自动采用技能', 'checkbox'); browser.checked = true
-  const settingsState = el('p', '', 'settings-card-copy'), probe = el('pre', '', 'feature-file-preview')
-  advanced.append(label('后台模型', background), label('推理强度', reasoning))
-  function applyExecution(execution) {
-    for (const [k, n] of Object.entries(values)) n.value = execution?.[k] ?? fields[k][1]
-    background.value = execution?.backgroundModel || ''; reasoning.value = execution?.reasoningEffort || ''
-    savedReasoning = reasoning.value; quickReasoning.value = savedReasoning
+  for (const [value, zh, en] of [['', '跟随设置', 'Use default'], ['none', '无', 'None'], ['minimal', '最少', 'Minimal'], ['low', '低', 'Low'], ['medium', '中', 'Medium'], ['high', '高', 'High']]) {
+    quickReasoning.add(new Option(tr(zh, en), value))
   }
-  const saveSettings = btn('保存执行设置', async () => {
-    for (const [key, n] of Object.entries(values)) {
-      if (!n.checkValidity()) { advanced.open = true; n.focus(); n.reportValidity(); const [min, max] = executionRanges[key]; throw new Error(`${tr(fields[key][0])}: ${tr('请输入范围内的整数', 'Enter a whole number in range')} ${min}–${max}`) }
-    }
-    if (new TextEncoder().encode(background.value.trim()).length > 200) { advanced.open = true; background.focus(); throw new Error(tr('后台模型名称过长，请缩短后重试', 'Background model name is too long. Shorten it and retry.')) }
-    const execution = Object.fromEntries(Object.entries(values).map(([k, n]) => [k, Number(n.value)])); execution.backgroundModel = background.value.trim(); execution.reasoningEffort = reasoning.value
-    const effective = await call('/api/execution-settings', { execution, browser: { enabled: browser.checked }, learning: { enabled: learn.checked, autoAdopt: auto.checked } }); applyExecution(effective); settingsState.textContent = tr('已保存，新回合生效。')
-  })
-  saveSettings.disabled = true
-  settings.append(label('启用独立浏览器工具（需安装 Chrome 或 Edge）', browser), label('成功流程生成技能候选（额外后台请求）', learn), label('自动采用候选技能（关闭时先审阅）', auto), advanced, row(saveSettings, btn('检测模型连接、工具、图像和流式能力', async () => { probe.textContent = tr('正在检测（最多 4 次小请求，可能产生用量）…', 'Checking (up to 4 small requests; usage may be charged)…'); try { const data = await call('/api/provider-probe', {}); probe.textContent = `${data.model} · ${data.protocol}\n` + data.checks.map(c => `${c.kind}: ${c.status} · ${c.elapsedMs} ms · ${c.tokens ?? '?'} tokens ${c.error || ''}`).join('\n') } catch (e) { probe.textContent = e.message; throw e } })), settingsState, probe)
-  document.querySelector('#settings-permission-panel .settings-card-list').append(settings)
-  request('/api/execution-settings').then(d => { applyExecution(d.execution); browser.checked = d.browser?.enabled !== false; learn.checked = d.learning?.enabled === true; auto.checked = d.learning?.autoAdopt === true; saveSettings.disabled = false; executionReady = true; updateControls() }).catch(e => { settingsState.textContent = e.message })
-
-  const syncCard = el('article', '', 'settings-card team-sync-card'), syncEnabled = input('启用团队记忆同步', 'checkbox')
-  const syncEndpoint = input('同步服务地址'), syncRepo = input('仓库标识，例如 owner/project'), syncEnv = input('令牌环境变量名'), syncFile = input('令牌文件完整路径')
-  const syncStatus = el('p'), syncConflicts = el('div')
+  const syncConflicts = el('div')
   async function loadSyncConflicts() {
     const data = await request('/api/team-memory-conflicts')
     syncConflicts.replaceChildren(...data.conflicts.map(conflict => {
@@ -139,9 +97,10 @@ export function initWorkflows({ state, request, composer, status, prepareTask, o
     }))
     if (!data.conflicts.length) syncConflicts.append(el('p', tr('没有待处理的同步冲突', 'No pending sync conflicts')))
   }
-  syncCard.append(el('h3', tr('团队记忆同步', 'Team memory sync')), el('p', tr('可选功能。令牌选择环境变量或本地文件；冲突会保留双方内容，处理后再上传。', 'Optional. Use a token environment variable or local file. Conflicts preserve both versions and pause uploads.')), label(tr('启用同步', 'Enable sync'), syncEnabled), label(tr('服务地址', 'Endpoint'), syncEndpoint), label(tr('仓库标识', 'Repository'), syncRepo), label(tr('令牌环境变量', 'Token environment variable'), syncEnv), label(tr('令牌文件', 'Token file'), syncFile), row(btn(tr('保存同步设置', 'Save sync settings'), async () => { await call('/api/team-memory-settings', { enabled: syncEnabled.checked, endpoint: syncEndpoint.value, repo: syncRepo.value, tokenEnv: syncEnv.value, tokenFile: syncFile.value }); syncStatus.textContent = tr('设置已保存，重新启动应用后生效。', 'Saved. Restart the app to apply.'); }), btn(tr('查看同步冲突', 'Review sync conflicts'), loadSyncConflicts)), syncStatus, syncConflicts)
-  document.querySelector('#settings-memory-panel .settings-card-list').append(syncCard)
-  request('/api/team-memory-settings').then(data => { syncEnabled.checked = data.enabled; syncEndpoint.value = data.endpoint || ''; syncRepo.value = data.repo || ''; syncEnv.value = data.tokenEnv || ''; syncFile.value = data.tokenFile || '' }).catch(e => { syncStatus.textContent = e.message })
+  const sync = detail(tr('同步冲突', 'Sync conflicts'))
+  sync.append(btn(tr('查看同步冲突', 'Review sync conflicts'), loadSyncConflicts), syncConflicts)
+  document.querySelector('#settings-memory-panel .settings-card-list').append(sync)
+
 
   const review = detail('审阅更改与恢复'), file = input('选择或输入工作区文件路径'), reviewBody = el('div'), snapshots = el('div'); let revision
   async function refreshReview() { if (!file.value.trim()) return; revision = await request(`/api/review?path=${encodeURIComponent(file.value.trim())}`); renderReview() }
@@ -183,7 +142,7 @@ export function initWorkflows({ state, request, composer, status, prepareTask, o
   const timer = setInterval(async () => { if (document.hidden || polling) return; polling = true; try { await Promise.allSettled([refreshGoal(), refreshTakeover()]) } finally { polling = false } }, 3000)
   window.addEventListener('pagehide', () => clearInterval(timer))
   function updateControls() {
-    quickReasoning.disabled = !executionReady || state.sending || Boolean(document.querySelector('.composer-toolbar [data-busy]'))
+    quickReasoning.disabled = state.sending || Boolean(document.querySelector('.composer-toolbar [data-busy]'))
     if (observedSession !== state.currentSessionId) {
       observedSession = state.currentSessionId; goalData = null; goalNext.checked = false; steering.value = ''; renderGoal()
     }

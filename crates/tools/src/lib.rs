@@ -120,6 +120,7 @@ pub struct GlobalToolRegistry {
     browser: Option<browser::BrowserSession>,
     computer: Option<computer::ComputerHelper>,
     memory: Option<agent_memory::Memory>,
+    memory_write: bool,
 }
 
 struct LazyLspService {
@@ -142,6 +143,7 @@ impl GlobalToolRegistry {
             browser: None,
             computer: None,
             memory: None,
+            memory_write: false,
         }
     }
 
@@ -201,6 +203,7 @@ impl GlobalToolRegistry {
             browser: None,
             computer: None,
             memory: None,
+            memory_write: false,
         })
     }
 
@@ -210,8 +213,9 @@ impl GlobalToolRegistry {
         self
     }
 
-    pub fn with_memory(mut self, memory: agent_memory::Memory) -> Self {
+    pub fn with_memory(mut self, memory: agent_memory::Memory, mode: PermissionMode) -> Self {
         self.memory = Some(memory);
+        self.memory_write = mode >= PermissionMode::WorkspaceWrite;
         self
     }
 
@@ -318,10 +322,16 @@ impl GlobalToolRegistry {
     }
 
     pub fn execute(&mut self, name: &str, input: &Value) -> Result<String, ToolError> {
-        let mutates = self
-            .definitions()
-            .iter()
-            .any(|(tool, _, permission, _)| tool == name && *permission > PermissionMode::ReadOnly);
+        let writes_memory = name == "memory"
+            && self.memory_write
+            && matches!(
+                input["command"].as_str(),
+                Some("create" | "insert" | "str_replace" | "delete")
+            );
+        let mutates = writes_memory
+            || self.definitions().iter().any(|(tool, _, permission, _)| {
+                tool == name && *permission > PermissionMode::ReadOnly
+            });
         let _effects = if mutates
             && std::env::var("OPENCOWORK_EFFECTS_LEASE_HELD").as_deref() != Ok("1")
         {
@@ -576,7 +586,7 @@ pub fn builtin_specs() -> Vec<ToolSpec> {
                 "insert_line":{"type":"integer","minimum":0},"insert_text":{"type":"string"},
                 "expectedVersion":{"type":"string"}
             },"required":["command"]}),
-            required_permission: PermissionMode::WorkspaceWrite,
+            required_permission: PermissionMode::ReadOnly,
             exposure: ToolExposure::Core,
         },
         ToolSpec {
@@ -945,7 +955,7 @@ fn execute_builtin(
             .memory
             .as_ref()
             .ok_or_else(|| ToolError::new("No project memory context"))?
-            .command(input, true)
+            .command(input, registry.memory_write)
             .map_err(ToolError::new),
         "open_memory_page" => {
             let relative = required_string(input, "relativePath")?;
@@ -1195,6 +1205,30 @@ mod tests {
         assert!(edited.contains("omega"));
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_only_registry_can_view_memory_but_cannot_change_it() {
+        use super::{agent_memory::Memory, PermissionMode};
+
+        let home = temp_dir();
+        let memory = Memory::new(&home, &home.join("project"));
+        let mut registry =
+            GlobalToolRegistry::builtin().with_memory(memory, PermissionMode::ReadOnly);
+        assert!(registry.runtime_definitions().iter().any(|tool| {
+            tool.name == "memory" && tool.required_permission == PermissionMode::ReadOnly
+        }));
+        registry
+            .execute("memory", &json!({"command":"view"}))
+            .expect("view");
+        let result = registry.execute(
+            "memory",
+            &json!({"command":"create","path":"notes/fixture.md","content":"blocked"}),
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("require WorkspaceWrite"));
     }
 
     #[test]

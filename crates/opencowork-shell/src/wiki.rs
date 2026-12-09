@@ -49,7 +49,7 @@ fn create_topic(state: &ShellState, request: NewTopic) -> Result<MemoryDocumentV
                 return Err(ApiError::bad_request("关联的笔记不存在。"));
             }
             let label = note.title.replace(['[', ']'], "");
-            let target = encode_memory_path(&note.relative_path);
+            let target = opencowork_runtime::encode_memory_link(&note.relative_path);
             body.push_str(&format!("- [{label}](@memory/{target})\n"));
         }
         opencowork_runtime::write_file_atomic(path, body.as_bytes()).map_err(internal_error)?;
@@ -78,16 +78,4 @@ fn create_topic(state: &ShellState, request: NewTopic) -> Result<MemoryDocumentV
             .map_err(internal_error)?;
     }
     resolve_memory_document_view(state, "project", &relative, None)
-}
-
-fn encode_memory_path(path: &str) -> String {
-    let mut escaped = String::new();
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'.') {
-            escaped.push(byte as char);
-        } else {
-            escaped.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    escaped
 }

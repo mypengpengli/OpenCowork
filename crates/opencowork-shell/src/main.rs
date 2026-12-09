@@ -12,6 +12,7 @@ mod provider_diagnostics;
 mod review;
 mod schedules;
 mod session_actions;
+mod settings_transfer;
 mod setup;
 mod subagents;
 mod team_sync;
@@ -74,6 +75,7 @@ struct BootstrapResponse {
     provider: ProviderSettingsView,
     provider_profiles: Vec<ProviderProfileView>,
     active_provider_profile_id: Option<String>,
+    disabled_extensions: Value,
     team_memory_sync: serde_json::Value,
     sessions: Vec<SessionListItem>,
     skills: Vec<SkillView>,
@@ -310,6 +312,12 @@ struct ChatRequest {
     #[serde(default)]
     goal: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    provider_profile_id: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -627,7 +635,24 @@ async fn main() -> anyhow::Result<()> {
             get(dreaming::status).post(dreaming::launch),
         )
         .route("/api/memory/changes", post(dreaming::change))
-        .route("/api/memory/preferences", post(dreaming::preferences))
+        .route(
+            "/api/memory/preferences",
+            get(dreaming::get_preferences).post(dreaming::preferences),
+        )
+        .route(
+            "/api/settings-transfer",
+            get(settings_transfer::export).post(settings_transfer::apply),
+        )
+        .route("/api/settings-file/open", post(settings_transfer::open))
+        .route(
+            "/settings-schema.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../static/settings-schema.mjs"),
+                )
+            }),
+        )
         .route(
             "/api/memory/inbox",
             get(memory_queue::inbox).post(memory_queue::review),
@@ -729,6 +754,11 @@ async fn main() -> anyhow::Result<()> {
             }),
         )
         .route("/api/provider-probe", post(provider_diagnostics::probe))
+        .route("/api/provider-models", post(provider_diagnostics::models))
+        .route(
+            "/api/settings-extension",
+            post(settings_transfer::extension),
+        )
         .route(
             "/api/schedules",
             get(schedules::list).post(schedules::change),
@@ -854,6 +884,7 @@ fn build_bootstrap(state: &ShellState) -> Result<BootstrapResponse, ApiError> {
         provider: provider_view(&config, &model),
         provider_profiles,
         active_provider_profile_id,
+        disabled_extensions: config.merged()["shell"]["disabledExtensions"].clone(),
         team_memory_sync: serde_json::to_value(sync_status).map_err(internal_error)?,
         sessions: session_items(state)?,
         skills: skill_views(state),
@@ -1664,9 +1695,39 @@ fn run_chat_blocking(
     reference_diagnostics: Value,
     on_event: &mut dyn FnMut(AppEvent),
 ) -> Result<ChatResponse, String> {
-    apply_shell_api_key_override(cwd)?;
-    let app = AppRuntime::load(cwd).map_err(|error| error.to_string())?;
-    let model = payload.model.unwrap_or_else(|| app.model().to_string());
+    if payload.provider_profile_id.is_none() {
+        apply_shell_api_key_override(cwd)?;
+    }
+    let mut app = AppRuntime::load(cwd).map_err(|error| error.to_string())?;
+    if let Some(mode) = payload.permission_mode.as_deref() {
+        let mode = normalize_permission_mode_label(mode).map_err(|error| error.message)?;
+        app = app.with_permission_mode(match mode {
+            "read-only" => opencowork_runtime::PermissionMode::ReadOnly,
+            "workspace-write" => opencowork_runtime::PermissionMode::WorkspaceWrite,
+            _ => opencowork_runtime::PermissionMode::DangerFullAccess,
+        });
+    }
+    if payload
+        .reasoning_effort
+        .as_deref()
+        .is_some_and(|effort| !["none", "minimal", "low", "medium", "high"].contains(&effort))
+    {
+        return Err("Invalid reasoning effort".into());
+    }
+    let model = if let Some(id) = payload.provider_profile_id.as_deref() {
+        let (model, mut profile) = provider_diagnostics::saved_profile(cwd, id)?;
+        if let Some(effort) = payload.reasoning_effort.as_deref() {
+            profile.reasoning_effort = Some(effort.to_owned());
+        }
+        app = app.with_provider(profile);
+        model
+    } else {
+        if let Some(effort) = payload.reasoning_effort.as_deref() {
+            // Each chat worker owns its environment and processes a single turn.
+            env::set_var("OPENCOWORK_REASONING_EFFORT", effort);
+        }
+        payload.model.unwrap_or_else(|| app.model().to_string())
+    };
 
     let mut events = Vec::new();
     let mut sink = |event: AppEvent| {
@@ -2058,7 +2119,8 @@ fn provider_profile_views(
                 model: profile.model,
                 name: profile.name,
                 api_key: String::new(),
-                has_api_key: !profile.api_key.trim().is_empty(),
+                has_api_key: !profile.api_key.trim().is_empty()
+                    || env::var(&profile.api_key_env).is_ok_and(|key| !key.trim().is_empty()),
                 api_key_env: profile.api_key_env,
                 base_url: profile.base_url,
                 base_url_env: profile.base_url_env,

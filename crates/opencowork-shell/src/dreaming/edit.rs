@@ -1,4 +1,5 @@
 use super::*;
+use opencowork_runtime::{encode_memory_link, memory_links};
 use opencowork_tools::agent_memory::{digest, metadata, sensitive, split_document};
 use opencowork_tools::file_history::version;
 use std::collections::BTreeSet;
@@ -70,7 +71,7 @@ impl Snapshot {
                         continue;
                     }
                     match row["kind"].as_str() {
-                        Some("recall") => {
+                        Some("recall" | "view") => {
                             if let Some(path) = row["path"].as_str() {
                                 *access.entry(path.to_owned()).or_insert(0) += 1;
                             }
@@ -267,11 +268,12 @@ pub(super) fn apply(
     phase: &str,
     plan: &Value,
     tokens: u64,
-) -> Result<Vec<Change>, String> {
+) -> Result<(Vec<Change>, Vec<String>), String> {
     let mut editor = Editor {
         memory,
         snapshot,
         changes: Vec::new(),
+        warnings: Vec::new(),
         wiki_bytes: snapshot.wiki_bytes,
         written: BTreeMap::new(),
     };
@@ -296,13 +298,14 @@ pub(super) fn apply(
         }
         _ => return Err("Unknown dream stage".into()),
     }
-    Ok(editor.changes)
+    Ok((editor.changes, editor.warnings))
 }
 
 struct Editor<'a> {
     memory: &'a Memory,
     snapshot: &'a Snapshot,
     changes: Vec<Change>,
+    warnings: Vec<String>,
     wiki_bytes: usize,
     written: BTreeMap<String, String>,
 }
@@ -434,11 +437,24 @@ impl Editor<'_> {
             let sources = duplicates.iter().map(|(path,text)| json!({"path":path,"title":metadata(text,"title"),"session":metadata(text,"source_session"),"turn":metadata(text,"source_turn"),"verification":metadata(text,"verification_evidence"),"prior":metadata(text,"merged_sources")})).collect::<Vec<_>>();
             let sources =
                 json!({"previous":metadata(current,"merged_sources"),"merged":sources}).to_string();
-            let aliases = duplicates
-                .iter()
-                .filter_map(|(_, text)| metadata(text, "title"))
+            let aliases = std::iter::once(current)
+                .chain(duplicates.iter().map(|(_, text)| text.as_str()))
+                .filter_map(|text| metadata(text, "tags"))
+                .flat_map(|tags| {
+                    tags.trim_matches(['[', ']'])
+                        .split(|ch: char| ch == ',' || ch.is_whitespace())
+                })
+                .map(|tag| tag.trim_matches(['\'', '"']))
+                .filter(|tag| !tag.is_empty())
+                .chain(
+                    duplicates
+                        .iter()
+                        .filter_map(|(_, text)| metadata(text, "title")),
+                )
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join(", ");
             let consolidated = with_fields(
                 current,
                 group["content"].as_str(),
@@ -448,10 +464,16 @@ impl Editor<'_> {
                 for (path, original) in duplicates {
                     let alias = with_fields(
                         &original,
-                        Some(&format!("[Open the consolidated note](@memory/{target})")),
+                        Some(&format!(
+                            "[Open the consolidated note](@memory/{})",
+                            encode_memory_link(target)
+                        )),
                         &[("status", "superseded"), ("alias_of", target)],
                     );
-                    self.save(path, alias)?;
+                    if !self.save(path, alias)? {
+                        self.warnings
+                            .push(format!("Merge alias pending: {path} → {target}"));
+                    }
                 }
             }
         }
@@ -461,39 +483,6 @@ impl Editor<'_> {
     fn wiki(&mut self, plan: &Value) -> Result<(), String> {
         let materials =
             opencowork_tools::materials::Store::new(&self.memory.home, &self.memory.cwd);
-        if self.wiki_bytes > self.snapshot.wiki_limit {
-            let paths = self
-                .snapshot
-                .files
-                .iter()
-                .filter(|(path, text)| is_wiki(path) && !agent_memory::user_owned(text))
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>();
-            for path in paths {
-                let Some(text) = self.current(&path) else {
-                    continue;
-                };
-                let (_, body) = split_document(text);
-                let compact = body
-                    .lines()
-                    .map(|line| {
-                        if line.contains("@memory/")
-                            || line.contains("@material/")
-                            || line.starts_with('#')
-                        {
-                            line.to_string()
-                        } else {
-                            line.chars().take(160).collect::<String>()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let compact = with_fields(text, Some(&compact), &[]);
-                if compact.len() < text.len() {
-                    self.save(&path, compact)?;
-                }
-            }
-        }
         for topic in array(plan, "topics").take(20) {
             let Some(path) = topic["path"].as_str().filter(|path| {
                 is_wiki(path) && *path != "wiki/index.md" && self.memory.path(path).is_ok()
@@ -521,7 +510,7 @@ impl Editor<'_> {
                     }
                     source.to_owned()
                 } else if self.current(source).is_some_and(active_note) && is_note(source) {
-                    format!("@memory/{source}")
+                    format!("@memory/{}", encode_memory_link(source))
                 } else {
                     continue;
                 };
@@ -542,7 +531,11 @@ impl Editor<'_> {
             if !related.is_empty() {
                 body.push_str("\n## 相关主题\n");
                 for other in related {
-                    body.push_str(&format!("- [{}](@memory/{other})\n", leaf(other)));
+                    body.push_str(&format!(
+                        "- [{}](@memory/{})\n",
+                        plain(leaf(other), 100),
+                        encode_memory_link(other)
+                    ));
                 }
             }
             let text = if let Some(existing) = self.current(path) {
@@ -590,8 +583,13 @@ impl Editor<'_> {
             let Some(text) = self.current(path) else {
                 continue;
             };
-            let direct = format!("@memory/{missing})");
-            let content = text.replace(&direct, &format!("@memory/{target})"));
+            let mut content = text.to_owned();
+            for (raw, _) in memory_links(text).filter(|(_, path)| path == missing) {
+                content = content.replace(
+                    &format!("](@memory/{raw})"),
+                    &format!("](@memory/{})", encode_memory_link(target)),
+                );
+            }
             self.save(path, content)?;
         }
         Ok(())
@@ -617,7 +615,7 @@ impl Editor<'_> {
             return Ok(());
         }
         for path in paths {
-            if body.contains(&format!("@memory/{path})")) {
+            if links(&body).iter().any(|link| link == path) {
                 continue;
             }
             let label = self
@@ -625,8 +623,9 @@ impl Editor<'_> {
                 .and_then(|text| metadata(text, "title"))
                 .unwrap_or_else(|| leaf(path));
             body.push_str(&format!(
-                "- [{}](@memory/{path}) <!-- dream:topic -->\n",
-                plain(label, 100)
+                "- [{}](@memory/{}) <!-- dream:topic -->\n",
+                plain(label, 100),
+                encode_memory_link(path)
             ));
         }
         let body = if self.current(index).is_some() {
@@ -652,20 +651,34 @@ impl Editor<'_> {
         let demote = array(plan, "demote")
             .filter_map(Value::as_str)
             .collect::<BTreeSet<_>>();
-        for path in links(current).into_iter().chain(
+        let pinned = links(current);
+        let manual_links = links(&manual);
+        for path in pinned.iter().cloned().chain(
             array(plan, "promote")
                 .filter_map(Value::as_str)
                 .map(str::to_owned),
         ) {
             let uses = self.snapshot.access.get(&path).copied().unwrap_or(0);
             let source_count = self.current(&path).map_or(0, distinct_sources);
-            if (uses > 0 || source_count >= 2)
+            let keep = self
+                .current(&path)
+                .is_some_and(|text| match metadata(text, "status") {
+                    Some("verified") => uses > 0 || source_count >= 2,
+                    Some("unverified") => {
+                        pinned.contains(&path)
+                            && (uses > 0
+                                || metadata(text, "created")
+                                    .and_then(|value| value.parse::<u64>().ok())
+                                    .is_some_and(|when| {
+                                        schedules::now().saturating_sub(when) <= 7 * 86400
+                                    }))
+                    }
+                    _ => false,
+                });
+            if keep
                 && !demote.contains(path.as_str())
                 && is_note(&path)
-                && self
-                    .current(&path)
-                    .is_some_and(|text| metadata(text, "status") == Some("verified"))
-                && !manual.contains(&format!("@memory/{path})"))
+                && !manual_links.contains(&path)
             {
                 links_by_frequency.insert(
                     (
@@ -677,7 +690,9 @@ impl Editor<'_> {
             }
         }
         let mut content = manual.trim_end().to_string() + "\n";
-        if self.current("wiki/index.md").is_some() && !content.contains("@memory/wiki/index.md)") {
+        if self.current("wiki/index.md").is_some()
+            && !manual_links.iter().any(|link| link == "wiki/index.md")
+        {
             content.push_str("- [项目 Wiki](@memory/wiki/index.md) <!-- pinned:agent -->\n");
         }
         let config = ConfigLoader::new(&self.memory.cwd, &self.memory.home)
@@ -689,8 +704,9 @@ impl Editor<'_> {
                 .and_then(|text| metadata(text, "title"))
                 .unwrap_or_else(|| leaf(&path));
             let line = format!(
-                "- [{}](@memory/{path}) <!-- pinned:agent -->\n",
-                plain(title, 88)
+                "- [{}](@memory/{}) <!-- pinned:agent -->\n",
+                plain(title, 88),
+                encode_memory_link(&path)
             );
             let candidate = format!("{content}{line}");
             if candidate.len() <= 18 * 1024
@@ -881,14 +897,7 @@ fn with_fields(original: &str, text: Option<&str>, fields: &[(&str, &str)]) -> S
 }
 
 fn links(text: &str) -> Vec<String> {
-    text.split("@memory/")
-        .skip(1)
-        .filter_map(|part| {
-            let (target, _) = part.split_once(')')?;
-            (!target.contains([' ', '\n', '\r', '(', '#']) && target.ends_with(".md"))
-                .then(|| target.to_string())
-        })
-        .collect()
+    memory_links(text).map(|(_, path)| path).collect()
 }
 
 fn is_note(path: &str) -> bool {
