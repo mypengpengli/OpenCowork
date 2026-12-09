@@ -115,8 +115,18 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
             policy = dreams.get_by_label('记忆写入档位')
             expect(policy).to_have_value('autonomous')
             policy.select_option('conservative')
-            dreams.get_by_role('button', name='保存整理设置').click()
+            auto_organize = dreams.get_by_role('checkbox', name='自动整理')
+            daily_time = dreams.get_by_label('每天几点整理（电脑时间）')
+            expect(daily_time).to_be_visible()
+            expect(dreams.get_by_label('时区')).to_have_count(0)
+            auto_organize.uncheck()
+            expect(daily_time).to_be_hidden()
+            expect(dreams.get_by_label('提醒模型先查记忆')).to_be_visible()
+            with page.expect_response(lambda r: r.url.endswith('/api/memory/preferences') and r.request.method == 'POST') as saved:
+                dreams.get_by_role('button', name='保存整理设置').click()
+            assert saved.value.ok
             expect(policy).to_have_value('conservative')
+            assert not page.request.get(f'http://127.0.0.1:{port}/api/memory/preferences').json()['dreaming']['enabled']
             dreams.get_by_role('button', name='立即整理', exact=True).click()
             expect(dreams.get_by_text('已完成', exact=False)).to_be_visible(timeout=20000)
             page.locator('#nav-settings-button').click()

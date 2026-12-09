@@ -271,6 +271,32 @@ pub(super) fn assistant_batch_json(
     model_json_request(cwd, instruction, value, images, Some(timeout), provider_id, Some(4096))
 }
 
+pub(super) fn json_body(text: &str) -> &str {
+    text.trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim()
+}
+
+pub(super) fn model_output(
+    cwd: &Path,
+    instruction: &str,
+    value: Value,
+    max_output_tokens: usize,
+) -> Result<(String, u64), String> {
+    let result = request_model(
+        cwd,
+        instruction,
+        value,
+        Vec::new(),
+        None,
+        "",
+        Some(max_output_tokens),
+    )?;
+    model_text(result)
+}
+
 fn model_json_request(
     cwd: &Path,
     instruction: &str,
@@ -280,6 +306,34 @@ fn model_json_request(
     provider_id: &str,
     output_limit: Option<usize>,
 ) -> Result<(Value, u64), String> {
+    use opencowork_api::ProviderEvent;
+    let result = request_model(
+        cwd,
+        instruction,
+        value,
+        image_urls,
+        timeout,
+        provider_id,
+        output_limit,
+    )?;
+    if output_limit.is_some() && result.events.iter().any(|event| matches!(event, ProviderEvent::Finish { reason } if reason == "length" || reason == "max_tokens")) {
+        return Err("Model output exceeded the batch capacity".into());
+    }
+    let (text, tokens) = model_text(result)?;
+    serde_json::from_str(json_body(&text))
+        .map(|v| (v, tokens))
+        .map_err(|e| e.to_string())
+}
+
+fn request_model(
+    cwd: &Path,
+    instruction: &str,
+    value: Value,
+    image_urls: Vec<String>,
+    timeout: Option<u64>,
+    provider_id: &str,
+    output_limit: Option<usize>,
+) -> Result<opencowork_api::ProviderResponse, String> {
     use opencowork_api::*;
     let (model, mut profile, key) = if provider_id.is_empty() {
         let (model, profile) = super::provider_diagnostics::profile(cwd, true)?;
@@ -342,14 +396,15 @@ fn model_json_request(
         }],
         tools: vec![],
     };
-    let result = if deepseek_json {
-        provider.execute_deepseek_json(request)?
+    if deepseek_json {
+        provider.execute_deepseek_json(request)
     } else {
-        provider.execute(request)?
-    };
-    if output_limit.is_some() && result.events.iter().any(|event| matches!(event, ProviderEvent::Finish { reason } if reason == "length" || reason == "max_tokens")) {
-        return Err("Model output exceeded the batch capacity".into());
+        provider.execute(request)
     }
+}
+
+fn model_text(result: opencowork_api::ProviderResponse) -> Result<(String, u64), String> {
+    use opencowork_api::ProviderEvent;
     let text = result
         .events
         .iter()
@@ -396,15 +451,7 @@ fn model_json_request(
             }
         })
         .sum();
-    serde_json::from_str(
-        text.trim()
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim(),
-    )
-    .map(|v| (v, tokens))
-    .map_err(|e| e.to_string())
+    Ok((text, tokens))
 }
 
 pub(super) async fn settings(State(state): State<ShellState>) -> Result<Json<Value>, ApiError> {

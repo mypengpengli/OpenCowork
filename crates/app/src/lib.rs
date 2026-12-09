@@ -257,7 +257,10 @@ impl AppRuntime {
             ProviderBackedApiClient::new(provider, model),
             self.build_registry()
                 .map_err(std::io::Error::other)?
-                .with_memory(Memory::new(&self.config_home, &self.cwd).for_turn(session.id())),
+                .with_memory(
+                    Memory::new(&self.config_home, &self.cwd).for_turn(session.id()),
+                    self.permission_mode,
+                ),
             PermissionPolicy::new(self.permission_mode),
             prepared.prompt.system_prompt.clone(),
             hooks,

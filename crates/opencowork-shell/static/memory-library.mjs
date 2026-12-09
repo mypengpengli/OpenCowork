@@ -110,7 +110,9 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
 
   let dreamPoll = null
   async function refreshDreams() {
-    const data = await request('/api/memory/dream')
+    const [data, preferences] = await Promise.all([
+      request('/api/memory/dream'), request('/api/memory/preferences'),
+    ])
     const latest = data.runs[0]
     const count = latest?.changed || 0
     dreams.summary.textContent = count ? `${tr('整理记录', 'Memory organization')} · ${count}` : tr('整理记录', 'Memory organization')
@@ -123,7 +125,8 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     ]) policy.add(new Option(label, name))
     policy.value = data.policy
     const guided = el('select', '', 'memory-library-input')
-    guided.setAttribute('aria-label', tr('老模型增强提示', 'Guidance for older models'))
+    const guidedLabel = tr('提醒模型先查记忆', 'Remind the model to check memory')
+    guided.setAttribute('aria-label', guidedLabel)
     for (const [value, label] of [['auto', tr('自动', 'Automatic')], ['true', tr('开启', 'On')], ['false', tr('关闭', 'Off')]]) guided.add(new Option(label, value))
     guided.value = data.guidedPrompt == null ? 'auto' : String(data.guidedPrompt)
     function field(label, type, value) {
@@ -140,10 +143,13 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     idleInput.min = 1
     idleInput.max = 1440
     const [daily, dailyInput] = field(tr('每天整理', 'Daily run'), 'checkbox', data.settings.daily)
-    const [time, timeInput] = field(tr('每日时间', 'Daily time'), 'time', data.settings.dailyTime)
-    const [timezone, timezoneInput] = field(tr('时区', 'Time zone'), 'text', data.settings.timezone)
+    const [time, timeInput] = field(tr('每天几点整理（电脑时间）', 'Daily run time (computer time)'), 'time', data.settings.dailyTime)
     const template = el('select', '', 'memory-library-input')
-    template.setAttribute('aria-label', tr('记忆目标模板', 'Memory goals template'))
+    const templateLabel = tr('初始整理规则', 'Initial organization rules')
+    template.setAttribute('aria-label', templateLabel)
+    const initialRules = el('label', templateLabel)
+    initialRules.append(template)
+    initialRules.hidden = preferences.goalsInitialized
     template.add(new Option(tr('编程项目', 'Coding project'), 'coding'))
     template.add(new Option(tr('个人助理', 'Personal assistant'), 'personal'))
     template.value = data.settings.template
@@ -151,7 +157,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       await post('/api/memory/preferences', {
         policy: policy.value,
         guidedPrompt: guided.value === 'auto' ? null : guided.value === 'true',
-        dreaming: { enabled: enabledInput.checked, idleMinutes: Number(idleInput.value), daily: dailyInput.checked, dailyTime: timeInput.value, timezone: timezoneInput.value, template: template.value },
+        dreaming: { enabled: enabledInput.checked, idleMinutes: Number(idleInput.value), daily: dailyInput.checked, dailyTime: timeInput.value, template: template.value },
       })
       feedback.textContent = tr('整理设置已保存', 'Organization settings saved')
       await refreshDreams()
@@ -163,7 +169,18 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     run.disabled = data.running
     const goals = el('details')
     goals.append(el('summary', 'DREAM.md'), el('pre', data.goals), button(tr('编辑目标', 'Edit goals'), () => editGoals(data.goals)))
-    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy, guided, template), row(enabled, idle, daily, time, timezone, save), goals)
+    const reminder = el('label', guidedLabel)
+    reminder.append(guided)
+    const schedule = el('div', '', 'settings-list')
+    schedule.append(row(daily, time, idle, initialRules), goals)
+    const updateSchedule = () => {
+      schedule.hidden = !enabledInput.checked
+      time.hidden = !dailyInput.checked
+    }
+    enabledInput.addEventListener('change', updateSchedule)
+    dailyInput.addEventListener('change', updateSchedule)
+    updateSchedule()
+    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy, reminder), row(enabled, save), schedule)
     const undone = new Set(data.changes.filter(change => change.action === 'undo').map(change => change.related))
     const applied = data.changes.filter(change => change.status === 'applied' && ['edit', 'approve'].includes(change.action) && change.origin !== 'system' && !undone.has(change.id))
     const undo = async (id, action) => {

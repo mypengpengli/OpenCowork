@@ -508,6 +508,43 @@ impl Store {
 
     pub fn recover_logs(home: &Path, cwd: &Path) {
         crate::tool_logs::recover(home, cwd);
+        Self::expire_logs(home, cwd);
+    }
+
+    pub fn expire_logs(home: &Path, cwd: &Path) {
+        let Ok(config) = opencowork_runtime::ConfigLoader::new(cwd, home).load() else {
+            return;
+        };
+        let Some(days) = config.merged()["memory"]["logRetentionDays"]
+            .as_u64()
+            .filter(|days| (1..=3650).contains(days))
+        else {
+            return;
+        };
+        let store = Self::new(home, cwd);
+        let Ok(manifests) = store.manifests() else {
+            return;
+        };
+        for log in manifests
+            .into_iter()
+            .filter(|item| item.log_origin.is_some())
+        {
+            let Ok(path) = store.original_path(&log) else {
+                continue;
+            };
+            let expired = fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= days * 86400);
+            if !expired {
+                continue;
+            }
+            let Ok(_lease) = ExclusiveLease::acquire(&path.with_extension("lock")) else {
+                continue;
+            };
+            let _ = store.remove(&log.id);
+        }
     }
 
     pub fn excerpt(&self, id: &str, seq: usize) -> Result<Hit, String> {

@@ -628,7 +628,10 @@ async fn main() -> anyhow::Result<()> {
             get(dreaming::status).post(dreaming::launch),
         )
         .route("/api/memory/changes", post(dreaming::change))
-        .route("/api/memory/preferences", post(dreaming::preferences))
+        .route(
+            "/api/memory/preferences",
+            get(dreaming::get_preferences).post(dreaming::preferences),
+        )
         .route(
             "/api/memory/inbox",
             get(memory_queue::inbox).post(memory_queue::review),

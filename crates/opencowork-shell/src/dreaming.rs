@@ -22,7 +22,6 @@ struct Settings {
     idle_minutes: u64,
     daily: bool,
     daily_time: String,
-    timezone: String,
     template: String,
 }
 
@@ -33,7 +32,6 @@ impl Default for Settings {
             idle_minutes: 20,
             daily: true,
             daily_time: "03:00".into(),
-            timezone: "Asia/Shanghai".into(),
             template: "coding".into(),
         }
     }
@@ -48,11 +46,27 @@ impl Settings {
         )
     }
 
+    fn daily_time(&self) -> Result<chrono::NaiveTime, String> {
+        chrono::NaiveTime::parse_from_str(&self.daily_time, "%H:%M").map_err(|_| "Use HH:MM".into())
+    }
+
     fn next(&self, after: u64) -> Result<u64, String> {
-        schedules::next(
-            &json!({"dailyTime":self.daily_time,"timezone":self.timezone}),
-            after,
-        )
+        schedules::next_daily(&chrono::Local, self.daily_time()?, after)
+    }
+
+    fn refresh_daily(&self, cursor: &mut Cursor, now: u64) -> Result<bool, String> {
+        if !self.daily {
+            return Ok(false);
+        }
+        let time = self.daily_time()?;
+        let aligned = cursor.next_daily != 0
+            && chrono::DateTime::from_timestamp(cursor.next_daily as i64, 0)
+                .is_some_and(|instant| instant.with_timezone(&chrono::Local).time() == time);
+        if aligned {
+            return Ok(false);
+        }
+        cursor.next_daily = schedules::next_daily(&chrono::Local, time, now)?;
+        Ok(true)
     }
 }
 
@@ -64,6 +78,7 @@ struct Cursor {
     next_daily: u64,
     tokens: u64,
     sessions: BTreeSet<String>,
+    resume: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -159,8 +174,7 @@ fn schedule(state: &ShellState, manual: bool) -> Result<Option<String>, String> 
     let now = schedules::now();
     let cursor_path = root.join(".cursor.json");
     let mut cursor: Cursor = read(&cursor_path).unwrap_or_default();
-    if cursor.next_daily == 0 {
-        cursor.next_daily = settings.next(now)?;
+    if settings.refresh_daily(&mut cursor, now)? {
         write_json_atomic(&cursor_path, &cursor).map_err(err)?;
     }
     let active = state
@@ -190,21 +204,35 @@ fn schedule(state: &ShellState, manual: bool) -> Result<Option<String>, String> 
         };
         reason
     };
-    let scope = Scope {
-        id: uuid::Uuid::new_v4().to_string(),
-        since: cursor.last_success,
-        reason: reason.into(),
-        sessions: current.sessions,
-        tokens: current.tokens,
-    };
+    let resume = cursor
+        .resume
+        .as_ref()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .and_then(|id| read::<Value>(&root.join(format!("{id}.json"))));
+    let scope = resume
+        .as_ref()
+        .and_then(|run| serde_json::from_value::<Scope>(run["scope"].clone()).ok())
+        .unwrap_or_else(|| Scope {
+            id: uuid::Uuid::new_v4().to_string(),
+            since: cursor.last_success,
+            reason: reason.into(),
+            sessions: current.sessions,
+            tokens: current.tokens,
+        });
     let id = scope.id.clone();
     let path = root.join(format!("{id}.json"));
-    write_json_atomic(
-        &path,
-        &json!({"scope":scope,"id":id,"status":"running","startedAt":now,"steps":[]}),
-    )
-    .map_err(err)?;
+    let mut log =
+        resume.unwrap_or_else(|| json!({"scope":scope,"id":id,"startedAt":now,"steps":[]}));
+    log["status"] = "running".into();
+    log["error"] = Value::Null;
+    let observed_sessions =
+        serde_json::from_value::<BTreeSet<String>>(log["observedSessions"].clone())
+            .unwrap_or(current.ids);
+    log["observedSessions"] = json!(observed_sessions);
+    let started_at = log["startedAt"].as_u64().unwrap_or(now);
+    write_json_atomic(&path, &log).map_err(err)?;
     cursor.last_attempt = now;
+    cursor.resume = Some(id.clone());
     if daily {
         cursor.next_daily = settings.next(now)?;
     }
@@ -228,9 +256,10 @@ fn schedule(state: &ShellState, manual: bool) -> Result<Option<String>, String> 
             }
             let _ = write_json_atomic(&path, &log);
         } else {
-            cursor.last_success = now;
+            cursor.last_success = started_at;
             cursor.tokens = scope.tokens;
-            cursor.sessions = current.ids;
+            cursor.sessions = observed_sessions;
+            cursor.resume = None;
             let _ = write_json_atomic(&cursor_path, &cursor);
         }
     });
@@ -287,6 +316,7 @@ pub(super) fn worker() -> Result<(), String> {
         .join(format!("{}.json", scope.id));
     let mut log: Value = read(&path).ok_or("Dream run record is missing")?;
     let result = organize(&memory, &scope, &mut log, &path);
+    opencowork_tools::materials::Store::expire_logs(&home, &cwd);
     log["finishedAt"] = schedules::now().into();
     log["status"] = if result.is_ok() {
         "completed"
@@ -320,17 +350,61 @@ fn organize(
     let settings = Settings::load(&memory.home, &memory.cwd)?;
     let goals = edit::goals(&settings.template);
     memory.initialize_goals(goals)?;
-    let candidates = edit::Snapshot::load(memory)?.eligible;
-    let mut totals = 0u64;
-    let mut changed = 0usize;
+    let candidates =
+        if let Ok(paths) = serde_json::from_value::<Vec<String>>(log["candidates"].clone()) {
+            paths
+        } else {
+            let paths = edit::Snapshot::load(memory)?.eligible;
+            log["candidates"] = json!(paths);
+            write_json_atomic(log_path, log).map_err(err)?;
+            paths
+        };
+    let mut totals = log["tokens"].as_u64().unwrap_or(0);
+    let mut changed = log["changed"].as_u64().unwrap_or(0) as usize;
+    let elapsed = log["elapsedMs"].as_u64().unwrap_or(0);
     let started_run = Instant::now();
     for (step, instruction) in STEPS {
+        if log["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().any(|item| item["step"] == step))
+        {
+            continue;
+        }
         let started = Instant::now();
         let mut snapshot = edit::Snapshot::load(memory)?;
         snapshot.eligible.clone_from(&candidates);
         let input = snapshot.context(memory, step, scope, changed)?;
-        let (plan, tokens) = agent(memory, step, instruction, input)?;
-        let applied = edit::apply(memory, &snapshot, step, &plan, tokens)?;
+        let has = |name: &str| {
+            input[name]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        };
+        let skipped = match step {
+            "verify" => !has("notes") || !has("sessions"),
+            "merge" => input["notes"]
+                .as_array()
+                .is_none_or(|notes| notes.len() < 2),
+            "wiki" => {
+                !has("notes")
+                    && input["statistics"]["wikiBytes"].as_u64().unwrap_or(0)
+                        <= input["statistics"]["wikiBudgetBytes"].as_u64().unwrap_or(0)
+            }
+            "links" => !has("brokenLinks"),
+            "index" => !has("notes") && !has("wiki") && input["memoryIndex"].is_null(),
+            "patterns" => input["sessions"]
+                .as_array()
+                .is_none_or(|sessions| sessions.len() < 2),
+            "goals" => !has("notes") && !has("wiki") && !has("sessions"),
+            _ => false,
+        };
+        log["activeStep"] = step.into();
+        write_json_atomic(log_path, log).map_err(err)?;
+        let (plan, tokens) = if skipped {
+            (json!({}), 0)
+        } else {
+            agent(memory, step, instruction, input)?
+        };
+        let (applied, warnings) = edit::apply(memory, &snapshot, step, &plan, tokens)?;
         totals = totals.saturating_add(tokens);
         changed += applied
             .iter()
@@ -351,11 +425,12 @@ fn organize(
                 change_diff(change, before.as_deref(), after.as_deref())
             })
             .collect::<Vec<_>>();
-        steps.push(json!({"step":step,"tokens":tokens,"elapsedMs":started.elapsed().as_millis() as u64,"changes":applied,"diffs":diffs,
+        steps.push(json!({"step":step,"tokens":tokens,"elapsedMs":started.elapsed().as_millis() as u64,"changes":applied,"diffs":diffs,"warnings":warnings,"skippedModel":skipped,
             "reflection": plan["reflection"].as_str().filter(|value| !agent_memory::sensitive(value)).map(|value| value.chars().take(400).collect::<String>())}));
         log["tokens"] = totals.into();
         log["changed"] = changed.into();
-        log["elapsedMs"] = (started_run.elapsed().as_millis() as u64).into();
+        log["elapsedMs"] = (elapsed + started_run.elapsed().as_millis() as u64).into();
+        log["activeStep"] = Value::Null;
         write_json_atomic(log_path, log).map_err(err)?;
     }
     Ok(())
@@ -385,7 +460,7 @@ fn agent(
     instruction: &str,
     input: Value,
 ) -> Result<(Value, u64), String> {
-    let (model, profile) = provider_diagnostics::profile(&memory.cwd, false)?;
+    let (model, profile) = provider_diagnostics::profile(&memory.cwd, true)?;
     let client = opencowork_api::OpenAiCompatClient::from_profile(profile)?;
     let staged = Arc::new(Mutex::new(Vec::new()));
     let tools = DreamTools {
@@ -537,9 +612,24 @@ pub(super) async fn launch(State(state): State<ShellState>) -> Result<Json<Value
         .map_err(internal_error)?
 }
 
-pub(super) async fn status(State(state): State<ShellState>) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+pub(super) struct StatusQuery {
+    #[serde(default)]
+    summary: bool,
+}
+
+pub(super) async fn status(
+    State(state): State<ShellState>,
+    axum::extract::Query(query): axum::extract::Query<StatusQuery>,
+) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let memory = Memory::new(&state.config_home, &state.cwd);
+        let changes = memory.changes().map_err(internal_error)?;
+        let resolved = changes.iter().filter_map(|change| change.related.as_deref()).collect::<BTreeSet<_>>();
+        let proposals = changes.iter().filter(|change| change.action == "propose" && !resolved.contains(change.id.as_str()));
+        if query.summary {
+            return Ok(Json(json!({"pendingCount": proposals.count()})));
+        }
         let root = root(&state);
         let cursor: Cursor = read(&root.join(".cursor.json")).unwrap_or_default();
         let running = root.exists() && ExclusiveLease::acquire(&root.join("run.lock")).is_err();
@@ -554,13 +644,12 @@ pub(super) async fn status(State(state): State<ShellState>) -> Result<Json<Value
         runs.truncate(30);
         let settings = Settings::load(&state.config_home, &state.cwd).map_err(internal_error)?;
         let rules = memory.read("DREAM.md").map_err(internal_error)?.unwrap_or_else(|| edit::goals(&settings.template).into());
-        let changes = memory.changes().map_err(internal_error)?;
         for run in &mut runs {
             let applied = changes.iter().filter(|change| change.run.as_deref() == run["id"].as_str()
                 && change.origin != "system" && change.status == "applied" && matches!(change.action.as_str(), "edit" | "approve")).count();
             run["changed"] = applied.into();
         }
-        let pending = changes.iter().filter(|change| change.action == "propose" && !changes.iter().any(|next| next.related.as_deref() == Some(&change.id))).map(|entry| {
+        let pending = proposals.map(|entry| {
             let before = memory.snapshot(&entry.path, entry.before.as_deref()).ok().flatten();
             let after = memory.snapshot(&entry.path, entry.after.as_deref()).ok().flatten();
             json!({"change":entry,"before":before,"after":after})
@@ -601,6 +690,25 @@ pub(super) struct Preferences {
     policy: agent_memory::Policy,
     guided_prompt: Option<bool>,
     dreaming: Settings,
+    log_retention_days: Option<u64>,
+}
+
+pub(super) async fn get_preferences(
+    State(state): State<ShellState>,
+) -> Result<Json<Value>, ApiError> {
+    let config = load_config(&state)?;
+    let settings = Settings::load(&state.config_home, &state.cwd).map_err(internal_error)?;
+    let memory = Memory::new(&state.config_home, &state.cwd);
+    let current = &config.merged()["memory"];
+    let goals = memory.read("DREAM.md").map_err(internal_error)?;
+    Ok(Json(json!({
+        "policy": memory.policy().map_err(internal_error)?,
+        "guidedPrompt": current["guidedPrompt"],
+        "dreaming": settings,
+        "logRetentionDays": current["logRetentionDays"].as_u64().unwrap_or(0),
+        "goalsInitialized": goals.is_some(),
+        "goals": goals.unwrap_or_else(|| edit::goals(&settings.template).into()),
+    })))
 }
 
 pub(super) async fn preferences(
@@ -614,6 +722,7 @@ pub(super) async fn preferences(
         .map_err(ApiError::bad_request)?;
     if !(1..=1440).contains(&request.dreaming.idle_minutes)
         || !matches!(request.dreaming.template.as_str(), "coding" | "personal")
+        || request.log_retention_days.is_some_and(|days| days > 3650)
     {
         return Err(ApiError::bad_request("Invalid dreaming preferences"));
     }
@@ -624,7 +733,16 @@ pub(super) async fn preferences(
     memory.insert("policy".into(), json!(request.policy));
     memory.insert("guidedPrompt".into(), json!(request.guided_prompt));
     memory.insert("dreaming".into(), json!(request.dreaming));
+    if let Some(days) = request.log_retention_days {
+        memory.insert("logRetentionDays".into(), days.into());
+    }
     write_settings(&state.cwd, &settings)?;
+    if request.log_retention_days.is_some_and(|days| days > 0) {
+        let (home, cwd) = (state.config_home.clone(), state.cwd.clone());
+        tokio::task::spawn_blocking(move || {
+            opencowork_tools::materials::Store::expire_logs(&home, &cwd)
+        });
+    }
     let path = root.join(".cursor.json");
     let mut cursor: Cursor = read(&path).unwrap_or_default();
     cursor.next_daily = next;
@@ -639,6 +757,30 @@ fn err(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realigns_saved_daily_run_to_the_computers_clock() {
+        let settings: Settings = serde_json::from_value(json!({
+            "dailyTime": "03:00",
+            "timezone": "legacy value"
+        }))
+        .unwrap();
+        let now = 1_800_000_000;
+        let expected = settings.next(now).unwrap();
+        let mut cursor = Cursor {
+            next_daily: expected + 20 * 60,
+            ..Cursor::default()
+        };
+        assert!(settings.refresh_daily(&mut cursor, now).unwrap());
+        assert_eq!(cursor.next_daily, expected);
+        let local = chrono::DateTime::from_timestamp(cursor.next_daily as i64, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        assert_eq!(local.time(), settings.daily_time().unwrap());
+        assert!(!settings.refresh_daily(&mut cursor, expected + 60).unwrap());
+        assert_eq!(cursor.next_daily, expected);
+        assert!(json!(settings).get("timezone").is_none());
+    }
 
     #[test]
     fn daily_and_idle_triggers_respect_the_active_turn_and_saved_baseline() {

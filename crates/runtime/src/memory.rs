@@ -1604,6 +1604,63 @@ pub fn memory_access(root: &Path, relative: &str, kind: &str) {
     }
 }
 
+pub fn encode_memory_link(path: &str) -> String {
+    let mut encoded = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'.') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+pub fn decode_memory_link(target: &str) -> Option<String> {
+    let mut remaining = target.as_bytes();
+    let mut decoded = Vec::with_capacity(remaining.len());
+    while let Some((&first, rest)) = remaining.split_first() {
+        if first == b'%' {
+            let digits = std::str::from_utf8(rest.get(..2)?).ok()?;
+            decoded.push(u8::from_str_radix(digits, 16).ok()?);
+            remaining = &rest[2..];
+        } else {
+            decoded.push(first);
+            remaining = rest;
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    (!path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+        && path.ends_with(".md"))
+    .then_some(path)
+}
+
+pub fn memory_links(text: &str) -> impl Iterator<Item = (&str, String)> {
+    text.split("](@memory/").skip(1).filter_map(|tail| {
+        let (target, _) = tail.split_once(')')?;
+        Some((target, decode_memory_link(target)?))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn memory_links_round_trip_international_paths() {
+    let path = "notes/渲染流程 2 (旧)%版.md";
+    let encoded = encode_memory_link(path);
+    assert_eq!(decode_memory_link(&encoded).as_deref(), Some(path));
+    let link = format!("[查看](@memory/{encoded})");
+    assert_eq!(
+        memory_links(&link).next().map(|(_, path)| path).as_deref(),
+        Some(path)
+    );
+    assert!(decode_memory_link("%2e%2e/private.md").is_none());
+}
+
 fn render_recall(root: &Path, candidate: &MemoryCandidate) -> Result<String, std::io::Error> {
     let mut content = render_relevant_memory_content(candidate)?;
     if content.is_empty() {
@@ -1614,12 +1671,11 @@ fn render_recall(root: &Path, candidate: &MemoryCandidate) -> Result<String, std
         let mut topics = Vec::new();
         collect_markdown_candidates(&root.join("wiki"), &mut topics)?;
         topics.sort_by_key(|entry| entry.path());
-        let direct = format!("@memory/{})", candidate.relative_path);
         for topic in topics.into_iter().take(300) {
             let Some(page) = read_memory_excerpt(&topic.path())? else {
                 continue;
             };
-            if !page.contains(&direct) {
+            if !memory_links(&page).any(|(_, path)| path == candidate.relative_path) {
                 continue;
             }
             let (metadata, body) = split_frontmatter(&page);
@@ -1634,7 +1690,8 @@ fn render_recall(root: &Path, candidate: &MemoryCandidate) -> Result<String, std
                 .to_string_lossy()
                 .replace('\\', "/");
             content.push_str(&format!(
-                "\n\nRelated Wiki · @memory/{relative}\n{}",
+                "\n\nRelated Wiki · @memory/{}\n{}",
+                encode_memory_link(&relative),
                 truncate_chars(summary, 600)
             ));
             memory_access(root, &relative, "recall");

@@ -24,7 +24,7 @@ def check(executable):
             seen.append(body)
             if not body.get('stream'):
                 extraction.append(body)
-                assert body['max_tokens'] == 768
+                assert body['max_tokens'] == 3072
                 time.sleep(1.5)
                 fact = 'This fixture uses Rust for its runtime.' if len(extraction) == 1 else 'This fixture uses Rust 2024 for its runtime.'
                 result = {'choices': [{'message': {'content': json.dumps({'notes': [{'title': 'Test project convention', 'fact': fact, 'evidence': fact}]})}}]}
