@@ -2186,7 +2186,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencowork-agents"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "opencowork-runtime",
  "serde",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-api"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "libc",
  "reqwest",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-app"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "opencowork-api",
  "opencowork-mcp",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-cli"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "opencowork-agents",
  "opencowork-api",
@@ -2238,14 +2238,14 @@ dependencies = [
 
 [[package]]
 name = "opencowork-commands"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "opencowork-runtime",
 ]
 
 [[package]]
 name = "opencowork-desktop"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "reqwest",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-lsp"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "lsp-types",
  "serde",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-mcp"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "reqwest",
  "serde",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-plugins"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "opencowork-runtime",
  "serde",
@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-runtime"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64",
  "libc",
@@ -2308,7 +2308,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-shell"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-skills"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "glob",
  "walkdir",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "opencowork-tools"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64",
  "chrono",

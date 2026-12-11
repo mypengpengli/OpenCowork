@@ -332,15 +332,18 @@ impl Updater {
             }
         }
         let mut command = std::process::Command::new(path);
-        command
-            .args(["/S", "/UPDATE"])
-            .arg(format!("/D={}", dir.display()))
-            .current_dir(&self.directory);
+        command.args(["/S", "/UPDATE"]).current_dir(&self.directory);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            // NSIS expects /D to be the last argument and to have no quotes.
+            let mut install_path = std::ffi::OsString::from("/D=");
+            install_path.push(dir);
+            command.raw_arg(install_path);
             command.creation_flags(0x08000000);
         }
+        #[cfg(not(windows))]
+        command.arg(format!("/D={}", dir.display()));
         command
             .spawn()
             .context("Could not start update installer")?;

@@ -4,6 +4,8 @@ Unicode true
 !include "FileFunc.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
+!include "StrFunc.nsh"
+${StrStr}
 
 !ifndef APP_VERSION
   !error "APP_VERSION must be set by package-installer.ps1"
@@ -113,6 +115,20 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $TestMode "1"
     StrCpy $RegistrationName "OpenCowork-InstallerTest"
+  ${EndIf}
+  ${If} $IsUpdate == "1"
+    ; OpenCowork 0.6.1 quoted /D when the installation path contained spaces.
+    ; NSIS leaves that quoted argument in $CMDLINE instead of setting $INSTDIR.
+    ${StrStr} $R1 $R0 '"/D='
+    StrCpy $R2 $R1 1 -1
+    ${If} $R2 == '"'
+      StrCpy $R2 $R1 -1 4
+      IfFileExists "$R2\installation.ini" legacy_update_path_found
+      SetErrorLevel 1
+      Abort
+      legacy_update_path_found:
+      StrCpy $INSTDIR $R2
+    ${EndIf}
   ${EndIf}
   Call EnsureFilesAvailable
 FunctionEnd
