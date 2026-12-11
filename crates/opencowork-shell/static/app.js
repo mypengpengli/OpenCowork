@@ -44,6 +44,7 @@ const state = {
     ? localStorage.getItem('opencowork-shell-locale') : systemLocale(),
   currentView: 'chat',
   currentSessionId: null,
+  openedMaterialId: null,
   currentSession: null,
   sending: false,
   slashExecuting: false,
@@ -6143,6 +6144,7 @@ async function loadBootstrap({ allowAutoSelect = false } = {}) {
     : false
 
   if (!stillExists) {
+    if (state.currentSessionId) state.openedMaterialId = null
     state.currentSessionId = null
     state.currentSession = null
     state.lastEvents = []
@@ -6177,6 +6179,7 @@ async function loadSession(sessionId, rerender = true) {
   const session = await request(`/api/sessions/${encodeURIComponent(sessionId)}`)
   if (token !== state.sessionLoadToken || state.sending || state.workspaceSwitching) return
   persistComposerDraft()
+  if (state.currentSessionId !== sessionId) state.openedMaterialId = null
   state.currentSessionId = sessionId
   state.currentSession = session
   state.lastEvents = []
@@ -6204,6 +6207,7 @@ async function submitChat(event) {
 
   let input = els.composerInput.value.trim()
   const previousDraftSessionId = state.currentSessionId
+  const openedMaterialId = state.openedMaterialId
   if (!input) {
     setComposerStatus(t('composer.empty'), true)
     return
@@ -6248,6 +6252,7 @@ async function submitChat(event) {
         turnId,
         sessionId: state.currentSessionId,
         input,
+        openedMaterialId: openedMaterialId || undefined,
         references: featurePanels?.references() || [],
         ...conversationOptions(),
         ...featurePanels?.requestExtras(input),
@@ -6257,6 +6262,7 @@ async function submitChat(event) {
     let renderScheduled = false
     const response = await readChatStream(stream, (message) => {
       if (message.type === 'started') {
+        if (state.openedMaterialId === openedMaterialId) state.openedMaterialId = null
         state.activeTurnId = message.turn_id
         if (!state.currentSessionId && turnOptions.has('draft')) {
           turnOptions.set(message.session_id, turnOptions.get('draft'))
@@ -6353,6 +6359,7 @@ function startNewSession() {
   ++state.sessionLoadToken
   persistComposerDraft()
   setView('chat')
+  state.openedMaterialId = null
   state.currentSessionId = null
   state.currentSession = null
   state.lastEvents = []
@@ -6849,6 +6856,7 @@ async function deleteSession(sessionId) {
       state.bootstrap.sessions = sessions
     }
     if (state.currentSessionId === sessionId) {
+      state.openedMaterialId = null
       state.currentSessionId = null
       state.currentSession = null
       state.lastEvents = []
@@ -7919,11 +7927,14 @@ async function openMemoryVersions(doc) {
 }
 
 async function openMaterialOriginal(id, name, page = null) {
+  const sessionId = state.currentSessionId
+  const sessionToken = state.sessionLoadToken
   const response = await fetch(`/api/materials/${id}/original`, { headers: workspaceHeaders })
   if (!response.ok) throw new Error(state.locale === 'zh' ? '原件已移除或无法打开。' : 'Original unavailable.')
   const pdf = /\.pdf$/i.test(name)
   // Use a same-origin viewer address for PDFs; the original bytes are already scoped by the request above.
   const address = URL.createObjectURL(await response.blob())
+  if (state.currentSessionId === sessionId && state.sessionLoadToken === sessionToken) state.openedMaterialId = id
   const link = document.createElement('a')
   link.href = pdf && page ? `${address}#page=${page}` : address
   if (pdf) { link.target = '_blank'; link.rel = 'noopener' }
@@ -7935,6 +7946,7 @@ async function openMaterialOriginal(id, name, page = null) {
 }
 
 function openMaterialExcerpt(hit) {
+  state.openedMaterialId = hit.id
   const page = hit.location.match(/^第 (\d+) 页$/)?.[1]
   openBlockViewer({
     title: `${hit.name} · ${hit.location}`,

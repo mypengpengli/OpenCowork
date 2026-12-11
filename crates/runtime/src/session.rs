@@ -105,6 +105,13 @@ fn deserialize_timestamp<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialFocus {
+    Document(String),
+    Version(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_metrics: Vec<crate::RequestMetrics>,
@@ -113,6 +120,9 @@ pub struct Session {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Last material selected or uniquely identified in this conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_material: Option<MaterialFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -148,6 +158,7 @@ impl Session {
             version: 1,
             id: None,
             workspace: None,
+            recent_material: None,
             title: None,
             delivered_user_messages: Default::default(),
             memory_commits: Default::default(),
@@ -167,6 +178,7 @@ impl Session {
             version: 1,
             id: None,
             workspace: None,
+            recent_material: None,
             title: None,
             delivered_user_messages: Default::default(),
             memory_commits: Default::default(),
@@ -186,6 +198,7 @@ impl Session {
             version: self.version,
             id: self.id.clone(),
             workspace: self.workspace.clone(),
+            recent_material: self.recent_material.clone(),
             title: self.title.clone(),
             delivered_user_messages: self.delivered_user_messages.clone(),
             memory_commits: self.memory_commits.clone(),

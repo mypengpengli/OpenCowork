@@ -185,6 +185,16 @@ pub(super) async fn stream_turn(
         }
     }
     session.workspace = Some(state.cwd.to_string_lossy().into_owned());
+    if let Some(id) = &payload.opened_material_id {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(ApiError::bad_request("Invalid material ID"));
+        }
+        session.recent_material = Some(opencowork_runtime::MaterialFocus::Version(id.clone()));
+    }
     payload.session_id = Some(session_id.clone());
     let config = super::load_config(&state)?;
     let limits = opencowork_runtime::TurnLimits::from_settings(config.merged());

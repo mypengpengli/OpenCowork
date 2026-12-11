@@ -310,6 +310,8 @@ struct ChatRequest {
     #[serde(default)]
     references: Vec<workspace::Reference>,
     #[serde(default)]
+    opened_material_id: Option<String>,
+    #[serde(default)]
     goal: Option<String>,
     model: Option<String>,
     #[serde(default)]

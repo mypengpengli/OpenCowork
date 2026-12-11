@@ -21,7 +21,6 @@ const fields = [
   ['memory', 'memory', 'dreaming.dailyTime', '每天几点整理', 'Daily run time', 'time', '03:00', null, 'dreaming'],
   ['memory', 'memory', 'dreaming.idleMinutes', '空闲多久可以整理（分钟）', 'Minimum idle time (minutes)', 'number', 20, [1, 1440], 'dreaming'],
   ['memory', 'memory', 'dreaming.template', '初始整理规则', 'Initial organization rules', 'select', 'coding', [['coding', '编程项目', 'Coding project'], ['personal', '个人助理', 'Personal assistant']], 'dreaming'],
-  ['memory', 'memory', 'guidedPrompt', '提醒模型先查记忆', 'Remind the model to check memory', 'select', null, [[null, '自动', 'Automatic'], [true, '开启', 'On'], [false, '关闭', 'Off']], 'recall'],
   ['memory', 'retention', 'enabled', '保留终端命令日志', 'Retain terminal command logs', 'checkbox', false, null, 'logs'],
   ['memory', 'memory', 'logRetentionDays', '日志保留天数（0 为长期保留）', 'Log retention days (0 keeps logs)', 'number', 0, [0, 3650], 'logs'],
   ['memory', 'team', 'enabled', '启用团队同步', 'Enable team sync', 'checkbox', false, null, 'team'],
@@ -74,7 +73,6 @@ export function initSettings({ state, request, setTab, onPermission, onExecution
   const heading = {
     execution: ['高级执行', 'Advanced execution'], model: ['后台模型', 'Background model'],
     dreaming: ['整理安排与规则', 'Organization schedule and rules'],
-    recall: ['对话记忆高级选项', 'Advanced conversation memory'],
     logs: ['终端日志', 'Terminal logs'], team: ['团队记忆同步', 'Team memory sync'],
     learning: ['自动学习', 'Automatic learning'],
   }
@@ -88,7 +86,6 @@ export function initSettings({ state, request, setTab, onPermission, onExecution
     'dreaming.dailyTime': ['按这台电脑的当地时间运行。', 'Uses this computer’s local time.'],
     'dreaming.idleMinutes': ['空闲达到这个时间，并且积累了足够的新内容，才会触发。', 'Runs after this idle period when enough new material has accumulated.'],
     'dreaming.template': ['首次整理时生成规则，默认适合编程项目。', 'Used on the first run. The default is for coding projects.'],
-    guidedPrompt: ['在对话中提醒 AI 先查项目记忆、按证据写入。自动会按模型决定。', 'Reminds the model to check project memory and use evidence. Automatic depends on the model.'],
   }
   for (const host of Object.values(hosts)) host.classList.add('preference-list')
   for (const field of fields) {
@@ -271,7 +268,6 @@ export function initSettings({ state, request, setTab, onPermission, onExecution
           if (source === 'permission') await post(urls[source], { permissionMode: body.value })
           else if (source === 'memory') await post(urls[source], {
             policy: body.policy ?? valueFor(source, 'policy'),
-            guidedPrompt: Object.hasOwn(body, 'guidedPrompt') ? body.guidedPrompt : valueFor(source, 'guidedPrompt'),
             dreaming: { ...memoryDefaults, ...Object.fromEntries(fields.filter(f => f.source === source && f.key.startsWith('dreaming.')).map(f => [f.key.split('.')[1], current.get(f)?.value ?? f.fallback])), ...body.dreaming },
             logRetentionDays: body.logRetentionDays ?? valueFor(source, 'logRetentionDays'),
           })

@@ -654,7 +654,7 @@ pub(super) async fn status(
             let after = memory.snapshot(&entry.path, entry.after.as_deref()).ok().flatten();
             json!({"change":entry,"before":before,"after":after})
         }).collect::<Vec<_>>();
-        Ok(Json(json!({"running":running,"runs":runs,"changes":changes.into_iter().rev().take(100).collect::<Vec<_>>(),"pending":pending,"settings":settings,"policy":memory.policy().map_err(internal_error)?,"guidedPrompt":load_config(&state)?.merged()["memory"]["guidedPrompt"],"goals":rules,"nextDaily":cursor.next_daily})))
+        Ok(Json(json!({"running":running,"runs":runs,"changes":changes.into_iter().rev().take(100).collect::<Vec<_>>(),"pending":pending,"settings":settings,"policy":memory.policy().map_err(internal_error)?,"goals":rules,"nextDaily":cursor.next_daily})))
     }).await.map_err(internal_error)?
 }
 
@@ -688,7 +688,6 @@ pub(super) async fn change(
 #[serde(rename_all = "camelCase")]
 pub(super) struct Preferences {
     policy: agent_memory::Policy,
-    guided_prompt: Option<bool>,
     dreaming: Settings,
     log_retention_days: Option<u64>,
 }
@@ -703,7 +702,6 @@ pub(super) async fn get_preferences(
     let goals = memory.read("DREAM.md").map_err(internal_error)?;
     Ok(Json(json!({
         "policy": memory.policy().map_err(internal_error)?,
-        "guidedPrompt": current["guidedPrompt"],
         "dreaming": settings,
         "logRetentionDays": current["logRetentionDays"].as_u64().unwrap_or(0),
         "goalsInitialized": goals.is_some(),
@@ -731,7 +729,7 @@ pub(super) async fn preferences(
         .map_err(|_| ApiError::bad_request("Change the schedule after the active run finishes"))?;
     let memory = object_mut(&mut settings["memory"]);
     memory.insert("policy".into(), json!(request.policy));
-    memory.insert("guidedPrompt".into(), json!(request.guided_prompt));
+    memory.remove("guidedPrompt");
     memory.insert("dreaming".into(), json!(request.dreaming));
     if let Some(days) = request.log_retention_days {
         memory.insert("logRetentionDays".into(), days.into());

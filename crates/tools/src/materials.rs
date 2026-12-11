@@ -1,5 +1,7 @@
 //! Workspace-local originals and a rebuildable SQLite search index.
 mod parse;
+mod recall;
+pub use recall::MaterialRecall;
 
 use crate::file_history::version;
 use opencowork_runtime::{
@@ -399,10 +401,19 @@ impl Store {
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>, String> {
+        self.search_terms(terms(query, 240), filters, limit, false)
+    }
+
+    fn search_terms(
+        &self,
+        words: BTreeSet<String>,
+        filters: &Filters,
+        limit: usize,
+        spread_documents: bool,
+    ) -> Result<Vec<Hit>, String> {
         if !self.db_path().exists() {
             return Ok(Vec::new());
         }
-        let words = terms(query, 240);
         if words.is_empty() && filters.version_id.is_none() {
             return Ok(Vec::new());
         }
@@ -416,15 +427,15 @@ impl Store {
             .collect::<Vec<_>>()
             .join(" OR ");
         let limit = limit.clamp(1, 15);
-        let (source, filter, order) = if query_terms.is_empty() {
+        let (tables, filter, order) = if query_terms.is_empty() {
             (
-            "SELECT s.id,v.payload,s.seq,s.location,s.body FROM segments s JOIN versions v ON v.id=s.id",
-            "s.id=?2 AND ?1=''",
-            "s.seq",
+                "segments s JOIN versions v ON v.id=s.id",
+                "s.id=?2 AND ?1=''",
+                "s.seq",
             )
         } else {
             (
-            "SELECT s.id,v.payload,s.seq,s.location,s.body FROM segment_search f JOIN segments s ON s.key=f.rowid JOIN versions v ON v.id=s.id",
+            "segment_search f JOIN segments s ON s.key=f.rowid JOIN versions v ON v.id=s.id",
             "segment_search MATCH ?1 AND (s.id=?2 OR (?2 IS NULL AND v.id=(
                  SELECT current.id FROM versions current WHERE current.document=v.document AND current.status='ready'
                  ORDER BY json_extract(current.payload,'$.importedAt') DESC,current.id DESC LIMIT 1
@@ -432,16 +443,29 @@ impl Store {
             "bm25(segment_search),s.key",
             )
         };
-        let sql = format!(
-            "{source} WHERE {filter}
+        let from = format!(
+            "FROM {tables} WHERE {filter}
             AND (?4 IS NULL OR json_extract(v.payload,'$.importedAt') >= ?4)
             AND (?5 IS NULL OR json_extract(v.payload,'$.importedAt') < ?5)
             AND (?6 IS NULL OR json_extract(v.payload,'$.kind') = ?6
                 OR (?6='log' AND json_extract(v.payload,'$.kind') = 'jsonl'))
             AND (?7 IS NULL OR (json_extract(v.payload,'$.logOrigin') IS NOT NULL
-                AND substr(json_extract(v.payload,'$.name'),1,length(?7)+1) = ?7 || '-'))
-            ORDER BY {order} LIMIT ?3"
+                 AND substr(json_extract(v.payload,'$.name'),1,length(?7)+1) = ?7 || '-'))"
         );
+        // Take the best passage from each document before taking a second passage
+        // from one document. Repeated text in one contract must not hide another.
+        let sql = if spread_documents && !query_terms.is_empty() {
+            format!("WITH matches AS MATERIALIZED (SELECT s.key,s.id,f.rank AS score {from}),
+                ranked AS (SELECT key,score,row_number() OVER (PARTITION BY id ORDER BY score,key) AS position FROM matches),
+                best AS (SELECT key,position,score FROM ranked ORDER BY position,score,key LIMIT ?3)
+                SELECT s.id,v.payload,s.seq,s.location,s.body FROM best
+                JOIN segments s ON s.key=best.key JOIN versions v ON v.id=s.id
+                ORDER BY best.position,best.score,best.key")
+        } else {
+            format!(
+                "SELECT s.id,v.payload,s.seq,s.location,s.body {from} ORDER BY {order} LIMIT ?3"
+            )
+        };
         let mut statement = db.prepare(&sql).map_err(err)?;
         let mut rows = statement
             .query(params![
@@ -468,42 +492,6 @@ impl Store {
             });
         }
         Ok(hits)
-    }
-
-    pub fn recall(&self, query: &str) -> Result<Vec<Hit>, String> {
-        if let Some((version, rest)) = query.split_whitespace().find_map(|word| {
-            let id = word.strip_prefix("@material/")?;
-            hex_id(id, 32).then_some((id, query.replace(word, "")))
-        }) {
-            return self.search(&rest, Some(version), 3);
-        }
-        let folded = query.to_lowercase();
-        let relevant = [
-            "资料",
-            "文档",
-            "合同",
-            "协议",
-            "尾款",
-            "日志",
-            "报错",
-            "错误",
-            "条款",
-            "pdf",
-            "docx",
-            "document",
-            "contract",
-            "stack trace",
-            "error",
-            " log",
-            "logs",
-        ]
-        .iter()
-        .any(|word| folded.contains(word));
-        if relevant {
-            self.search(query, None, 3)
-        } else {
-            Ok(Vec::new())
-        }
     }
 
     pub fn recover_logs(home: &Path, cwd: &Path) {
