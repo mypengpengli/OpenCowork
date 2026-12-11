@@ -99,6 +99,15 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
             expect(page.locator('#block-viewer-content')).to_contain_text('os error 5')
             expect(page.locator('#block-viewer-action-button')).to_have_text('打开原件')
             page.locator('#block-viewer-close-button').click()
+            material_id = next(m['id'] for m in page.request.get(f'http://127.0.0.1:{port}/api/materials').json() if m['name'] == 'fixture.log')
+            page.locator('#nav-chat-button').click()
+            page.locator('#composer-input').fill('刚才那份日志里报了什么错？')
+            with page.expect_response(lambda r: r.url.endswith('/api/chat') and r.request.method == 'POST') as turn:
+                page.locator('#composer-form').evaluate('(form)=>form.requestSubmit()')
+            assert turn.value.request.post_data_json['openedMaterialId'] == material_id
+            expect(page.locator('#composer-permission')).to_be_enabled(timeout=15000)
+            page.locator('#nav-settings-button').click()
+            page.locator('[data-settings-tab="memory"]').click()
             wiki = library.locator('details').filter(has=page.locator('summary', has_text='项目 Wiki'))
             wiki.locator('summary').click()
             wiki.get_by_placeholder('主题名称，例如 Windows 发布').fill('测试项目发布')
@@ -121,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
             expect(dreams.get_by_label('时区')).to_have_count(0)
             auto_organize.uncheck()
             expect(daily_time).to_be_hidden()
-            expect(dreams.get_by_label('提醒模型先查记忆')).to_be_visible()
+            expect(dreams.get_by_label('提醒模型先查记忆')).to_have_count(0)
             with page.expect_response(lambda r: r.url.endswith('/api/memory/preferences') and r.request.method == 'POST') as saved:
                 dreams.get_by_role('button', name='保存整理设置').click()
             assert saved.value.ok

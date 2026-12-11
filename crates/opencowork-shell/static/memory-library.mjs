@@ -124,11 +124,6 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
       ['autonomous', tr('自主', 'Autonomous')], ['balanced', tr('平衡', 'Balanced')], ['conservative', tr('保守', 'Conservative')],
     ]) policy.add(new Option(label, name))
     policy.value = data.policy
-    const guided = el('select', '', 'memory-library-input')
-    const guidedLabel = tr('提醒模型先查记忆', 'Remind the model to check memory')
-    guided.setAttribute('aria-label', guidedLabel)
-    for (const [value, label] of [['auto', tr('自动', 'Automatic')], ['true', tr('开启', 'On')], ['false', tr('关闭', 'Off')]]) guided.add(new Option(label, value))
-    guided.value = data.guidedPrompt == null ? 'auto' : String(data.guidedPrompt)
     function field(label, type, value) {
       const wrapper = el('label', label)
       const input = el('input', '', 'memory-library-input')
@@ -156,7 +151,6 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     const save = button(tr('保存整理设置', 'Save organization settings'), async () => {
       await post('/api/memory/preferences', {
         policy: policy.value,
-        guidedPrompt: guided.value === 'auto' ? null : guided.value === 'true',
         dreaming: { enabled: enabledInput.checked, idleMinutes: Number(idleInput.value), daily: dailyInput.checked, dailyTime: timeInput.value, template: template.value },
       })
       feedback.textContent = tr('整理设置已保存', 'Organization settings saved')
@@ -169,8 +163,6 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     run.disabled = data.running
     const goals = el('details')
     goals.append(el('summary', 'DREAM.md'), el('pre', data.goals), button(tr('编辑目标', 'Edit goals'), () => editGoals(data.goals)))
-    const reminder = el('label', guidedLabel)
-    reminder.append(guided)
     const schedule = el('div', '', 'settings-list')
     schedule.append(row(daily, time, idle, initialRules), goals)
     const updateSchedule = () => {
@@ -180,7 +172,7 @@ export function initMemoryLibrary({ root, request, state, documents, refreshMemo
     enabledInput.addEventListener('change', updateSchedule)
     dailyInput.addEventListener('change', updateSchedule)
     updateSchedule()
-    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy, reminder), row(enabled, save), schedule)
+    body.replaceChildren(row(run, button(tr('刷新', 'Refresh'), refreshDreams)), row(policy), row(enabled, save), schedule)
     const undone = new Set(data.changes.filter(change => change.action === 'undo').map(change => change.related))
     const applied = data.changes.filter(change => change.status === 'applied' && ['edit', 'approve'].includes(change.action) && change.origin !== 'system' && !undone.has(change.id))
     const undo = async (id, action) => {

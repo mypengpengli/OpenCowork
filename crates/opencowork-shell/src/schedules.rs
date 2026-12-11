@@ -264,6 +264,7 @@ pub(super) fn start(state: ShellState) {
                         session_id: Some(session.clone()),
                         input: job["text"].as_str().unwrap_or("").into(),
                         references: vec![],
+                        opened_material_id: None,
                         goal: None,
                         model: None,
                     };

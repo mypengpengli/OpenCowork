@@ -499,9 +499,67 @@ def verify_memory(executable, provider_port, received, scenario):
             assert recovered["evidence"] == "尾款约定：恢复样例。"
             api("/api/memory/inbox", {"id": recovered["id"], "action": "dismiss"})
             verify_dream_workflow(api, prompt, wait_for, first, second, memory_root, scenario)
+            verify_conversation_recall(api, root / "recall-cases", settings, received)
         finally:
             process.terminate()
             process.wait(timeout=10)
+
+
+def verify_conversation_recall(api, project, settings, received):
+    (project / ".opencowork").mkdir(parents=True)
+    (project / ".opencowork/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    workspace = api("/api/workspaces/open", {"path": str(project)})["id"]
+
+    def send(text, **options):
+        response = api("/api/chat", {"input": text, **options}, workspace=workspace)
+        assert response["status"] == "completed"
+        request = next(item for item in reversed(received) if item.get("stream"))
+        system = "\n".join(str(m["content"]) for m in request["messages"] if m["role"] == "system")
+        return response["sessionId"], system
+
+    def upload(name, days):
+        item = api("/api/materials?" + urlencode({"name": name}), docx_fixture(days), workspace=workspace)
+        assert item["status"] == "ready"
+        return item["id"]
+
+    release = "本项目发布 Windows 客户端时只交付一个 EXE 安装包。"
+    api("/api/slash", {"input": f"/remember {release}"}, workspace=workspace)
+    a = upload("甲方采购合同.docx", 30)
+    question = "验收后几天付款？"
+    single, proof = send(question)
+    assert f"@material/{a}#" in proof and "30天支付" in proof
+    b = upload("乙方采购合同.docx", 45)
+    for model in ("astron-code-latest", "claude-sonnet-4-6"):
+        _, greeting = send("你好", model=model)
+        assert release not in greeting and "Local search result." not in greeting
+        _, translation = send("把 Windows 翻译成中文", model=model)
+        assert release not in translation and "Local search result." not in translation
+        _, literal = send("把“合同的付款期限”翻译成英文", model=model)
+        assert "Local search result." not in literal
+        packaging, convention = send("再打个 Windows 包", model=model)
+        assert release in convention and "Before responding to a project question" not in convention
+        _, followup = send("当时为什么这么定？", sessionId=packaging, model=model)
+        assert release in followup
+
+    ambiguous, both = send(question)
+    assert all(f"@material/{source}#" in both for source in (a, b))
+    assert "30天支付" in both and "45天支付" in both and "ask which one" in both
+    _, choice = send("用乙方采购合同.docx", sessionId=ambiguous)
+    assert f"@material/{b}#" in choice and "30天支付" not in choice
+    opened, selected = send(question, openedMaterialId=a)
+    assert "30天支付" in selected and "45天支付" not in selected
+    _, continued = send("那这份的支付期限呢？", sessionId=opened)
+    assert "30天支付" in continued and "45天支付" not in continued
+    _, switch = send("乙方采购合同的付款条件是什么？", sessionId=opened)
+    assert "45天支付" in switch and "30天支付" not in switch
+    _, cited = send(f"核对 [原文](@material/{a}#L1)")
+    assert f"@material/{a}#L1" in cited and f"@material/{b}#" not in cited
+    updated = upload("甲方采购合同.docx", 60)
+    _, latest = send("那这份的支付期限呢？", sessionId=single)
+    assert f"@material/{updated}#" in latest and "60天支付" in latest
+    _, exact = send(question, openedMaterialId=a)
+    assert "30天支付" in exact and "60天支付" not in exact
+    print("Verified conversational recall: simple turns, two model names, implicit project conventions, original citations, document selection, follow-ups and version changes.")
 
 
 def verify_dream_workflow(api, prompt, wait_for, main, other, root, scenario):

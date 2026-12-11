@@ -4,7 +4,7 @@ use opencowork_agents::{
     AgentHandoffStore, AgentProfile, AgentTask, SchedulingPolicy, TaskPriority, TeamPlanner,
 };
 use opencowork_api::{default_openai_profile_for_model, OpenAiCompatClient, OpenAiCompatProfile};
-use opencowork_app::AppRuntime;
+use opencowork_app::{conversation_memory_sources, AppRuntime};
 use opencowork_commands::{handle_command, render_help, SlashCommand};
 use opencowork_mcp::{
     mcp_tool_name, mcp_tool_prefix, merge_tool_definitions, McpAuthConfig, McpCatalog,
@@ -13,10 +13,8 @@ use opencowork_mcp::{
 use opencowork_plugins::{PluginHooks, PluginManager, PluginManagerConfig, PluginTool};
 use opencowork_runtime::{
     calculate_context_thresholds, default_config_home, discover_instruction_sources,
-    discover_nested_instruction_sources, discover_project_memory_source,
-    discover_relevant_memory_sources, discover_relevant_memory_sources_with_provider,
-    discover_team_memory_source, get_context_window_for_model, hydrate_current_session_memory,
-    load_current_session_memory_source, maybe_schedule_session_memory_refresh_with_task,
+    discover_nested_instruction_sources, get_context_window_for_model,
+    hydrate_current_session_memory, maybe_schedule_session_memory_refresh_with_task,
     refresh_current_session_memory, refresh_current_session_memory_with_provider,
     should_report_instruction_file, skill_instruction_source_from_output,
     skill_instruction_sources_from_session, touched_paths_from_message, touched_paths_from_session,
@@ -1337,12 +1335,12 @@ fn prepare_turn_context(
 ) -> Result<PreparedTurnContext, Box<dyn std::error::Error>> {
     let mut hydrated_session = session.clone();
     wait_for_session_memory_refresh(&mut hydrated_session, cwd, config_home)?;
-    let hydrated_session = hydrate_current_session_memory(&hydrated_session, cwd, config_home)?;
+    let mut hydrated_session = hydrate_current_session_memory(&hydrated_session, cwd, config_home)?;
     let instructions = collect_instruction_sources(
         cwd,
         config_home,
         config,
-        &hydrated_session,
+        &mut hydrated_session,
         model,
         pending_user_input,
     )?;
@@ -1403,7 +1401,7 @@ fn collect_instruction_sources(
     cwd: &Path,
     config_home: &Path,
     config: &RuntimeConfig,
-    session: &Session,
+    session: &mut Session,
     model: &str,
     pending_user_input: Option<&str>,
 ) -> Result<Vec<InstructionSource>, std::io::Error> {
@@ -1417,50 +1415,15 @@ fn collect_instruction_sources(
         &touched_paths_from_session(cwd, session),
         config.context().max_instruction_tokens(),
     )?);
-    if let Some(source) =
-        discover_project_memory_source(cwd, config_home, config.context().max_instruction_tokens())?
-    {
-        sources.push(source);
-    }
-    if let Some(source) =
-        discover_team_memory_source(cwd, config_home, config.context().max_instruction_tokens())?
-    {
-        sources.push(source);
-    }
-    if let Some(source) = load_current_session_memory_source(
-        session,
+    sources.extend(conversation_memory_sources(
         cwd,
         config_home,
         config.context().max_instruction_tokens(),
-    )? {
-        sources.push(source);
-    }
-    sources.extend(discover_relevant_memory_sources(
-        cwd,
-        config_home,
         session,
+        model,
+        resolve_provider_profile(config, model),
         pending_user_input,
-        config.context().max_instruction_tokens(),
     )?);
-    if let Some(user_query) = pending_user_input.filter(|value| !value.trim().is_empty()) {
-        if let Ok(mut provider) =
-            OpenAiCompatClient::from_profile(resolve_provider_profile(config, model))
-        {
-            let provider_sources = discover_relevant_memory_sources_with_provider(
-                cwd,
-                config_home,
-                session,
-                Some(user_query),
-                config.context().max_instruction_tokens(),
-                &mut provider,
-                model,
-            )?;
-            if !provider_sources.is_empty() {
-                sources.retain(|source| !source.label.starts_with("relevant-memory:"));
-                sources.extend(provider_sources);
-            }
-        }
-    }
     if let Some(skill_listing) = available_skill_listing_source(cwd, config_home, config, model) {
         sources.push(skill_listing);
     }

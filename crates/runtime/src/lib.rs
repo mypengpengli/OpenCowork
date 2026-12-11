@@ -73,8 +73,8 @@ pub use prompt::{
 };
 pub use provider_bridge::ProviderBackedApiClient;
 pub use session::{
-    ContentBlock, ContextCollapseCommit, ContextCollapseSnapshot, ConversationMessage, MessageRole,
-    Session, SessionError, SessionMemoryState,
+    ContentBlock, ContextCollapseCommit, ContextCollapseSnapshot, ConversationMessage,
+    MaterialFocus, MessageRole, Session, SessionError, SessionMemoryState,
 };
 pub use session_memory::{
     maybe_refresh_session_memory, maybe_refresh_session_memory_with_config,
