@@ -124,12 +124,12 @@ pub(super) async fn change(
     Ok(Json(result))
 }
 
-pub(super) fn next_message(home: &Path, id: &str) -> Option<(String, String)> {
+pub(super) fn next_message(home: &Path, id: &str) -> Option<(String, String, bool)> {
     read(&path(home, "turn-control", id))
         .as_array()?
         .iter()
         .find(|v| v["status"] == "pending")
-        .and_then(|v| Some((v["id"].as_str()?.into(), v["text"].as_str()?.into())))
+        .and_then(|v| Some((v["id"].as_str()?.into(), v["text"].as_str()?.into(), v["mode"] == "queue")))
 }
 
 /// Only observed successful tool results can support goal completion. A separate

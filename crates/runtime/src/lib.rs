@@ -33,6 +33,7 @@ pub use config::{
 };
 pub use context::{ContextOptimizer, ContextOptimizerConfig, ContextSelection, SessionPreparation};
 pub use conversation::{
+    IndependentRead,
     is_blocking_wait_result, ApiClient, ApiRequest, AssistantEvent, ConversationRuntime,
     RuntimeError, RuntimeObserver, RuntimePromptAugmenter, RuntimePromptUpdate,
     RuntimeToolDefinition, StaticToolExecutor, ToolError, ToolExecutor, TurnLimits, TurnSummary,

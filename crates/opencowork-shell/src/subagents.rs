@@ -449,7 +449,35 @@ fn worker_inner() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) async fn overview(State(state): State<ShellState>) -> Result<Json<Value>, ApiError> {
+#[derive(serde::Deserialize)]
+pub(super) struct OverviewFilter {
+    turn: Option<String>,
+}
+
+pub(super) async fn overview(
+    State(state): State<ShellState>,
+    axum::extract::Query(filter): axum::extract::Query<OverviewFilter>,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(turn) = filter.turn {
+        return tokio::task::spawn_blocking(move || {
+            let store = TaskStore::new(&state.config_home);
+            let group = store.group(&turn).map_err(ApiError::not_found)?;
+            if group.cwd != state.cwd {
+                return Err(ApiError::bad_request("Task belongs to another workspace"));
+            }
+            let tasks = store.tasks(&turn).iter().map(|task| {
+                let steps = std::fs::read(state.config_home.join("task-plans").join(format!("{}.json",task.id)))
+                    .ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                let steps = steps.as_ref().and_then(|p| p["steps"].as_array());
+                serde_json::json!({"id": task.id, "name": task.name, "status": task.status,
+                    "parent":task.parent,"depth":task.depth,"tokens":task.usage.total_tokens(),
+                    "total":steps.map_or(0,Vec::len),
+                    "done":steps.map_or(0,|s|s.iter().filter(|v|v["status"]=="completed").count()),
+                    "step":steps.and_then(|s|s.iter().find(|v|v["status"]=="in_progress")).map(|v|&v["title"])})
+            }).collect::<Vec<_>>();
+            Ok(Json(serde_json::json!({"tasks": tasks})))
+        }).await.map_err(internal_error)?;
+    }
     let store = TaskStore::new(&state.config_home);
     let groups: Vec<_> = store
         .groups()
@@ -509,7 +537,7 @@ pub(super) async fn configure(
             })
             .map_err(internal_error)?;
     }
-    overview(State(state)).await
+    overview(State(state), axum::extract::Query(OverviewFilter { turn: None })).await
 }
 
 fn detached_group(state: &ShellState) -> Result<TaskGroup, ApiError> {

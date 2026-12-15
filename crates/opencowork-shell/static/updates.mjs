@@ -30,8 +30,8 @@ export function initUpdates({ state }) {
     status.textContent = phases[value.phase] || value.phase
     if (!value.canInstall && value.phase === 'idle') status.textContent = tr('源码运行版本，请通过 Git 和重新构建更新。', 'Source build: update with Git and rebuild.')
     check.disabled = ['checking', 'downloading'].includes(value.phase)
-    install.hidden = value.phase !== 'ready'; install.disabled = Boolean(state.sending)
-    bannerButton.disabled = Boolean(state.sending)
+    install.hidden = value.phase !== 'ready'; install.disabled = Boolean(state.sending || state.turns?.size)
+    bannerButton.disabled = Boolean(state.sending || state.turns?.size)
     bannerText.textContent = tr(`OpenCowork ${value.latestVersion || ''} 已准备好`, `OpenCowork ${value.latestVersion || ''} is ready`)
     banner.hidden = value.phase !== 'ready' || dismissed === value.latestVersion
   }

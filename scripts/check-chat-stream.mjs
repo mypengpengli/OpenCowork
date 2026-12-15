@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { turnCalls,modelReadout,taskTree,dialTravel,stationOf } from '../crates/opencowork-shell/static/instrument.mjs'
 import { readChatStream, appendChatEvent } from '../crates/opencowork-shell/static/chat-stream.mjs'
 import { processMessageGroups } from '../crates/opencowork-shell/static/ui-controls.mjs'
 
@@ -76,3 +77,44 @@ appendChatEvent(reasoning, { type: 'message_stop' })
 assert.equal(reasoning[0].finish_reason, 'length')
 assert.equal(reasoning[0].__finished, true)
 console.log('PASS: ordered reasoning, interleaved tool drafts and saved finish reasons')
+
+const prompt = task_id => ({role:'user', task_id, blocks:[{type:'text',text:'check'}]})
+const action = name => ({role:'assistant',blocks:[{type:'tool_use',name,id:'common',input:'{}'}]})
+const result = output => ({role:'tool',blocks:[{type:'tool_result',tool_use_id:'common',output}]})
+const old = [prompt(), action('write_file'), result('old')]
+const active = [prompt('a'), action('read_file'), result('first'), prompt('a'), action('grep_search'), result('second')]
+const outputs = items => items.map(item => item.result?.output)
+assert.deepEqual(outputs(turnCalls([...old, ...active])), ['second','first'])
+assert.deepEqual(outputs(turnCalls(active.slice(3), [...old, ...active.slice(0,3)])), ['second','first'])
+assert.deepEqual(turnCalls([...active,prompt('b')]), [])
+assert.deepEqual(turnCalls([...active,prompt()]), [])
+assert.deepEqual(outputs(turnCalls([...active,action('read_file')])), [undefined,'second','first'])
+console.log('PASS: tool instrument groups steering, archives, new tasks and repeated call IDs')
+
+for (const start of [-181, -90, 0, 76.2, 179, 358]) {
+  for (let sector = 0; sector < 20; sector++) {
+    const move = dialTravel(start, sector)
+    assert.ok(Math.abs(move.end - start) <= 180)
+    assert.ok(Math.abs(Math.cos((move.end + sector*18) * Math.PI / 180) - 1) < 1e-7)
+    assert.ok(Math.abs(move.contact - move.end) <= 3)
+    const repeat = dialTravel(move.end, sector)
+    assert.ok(Math.abs(repeat.end - move.end) < 1e-7)
+    assert.ok(repeat.contact !== repeat.end && repeat.duration < 300)
+  }
+}
+assert.equal(stationOf('read'),stationOf('read_file'))
+assert.notEqual(stationOf('edit_file'),stationOf('write_file'))
+assert.notEqual(stationOf('glob_search'),stationOf('grep_search'))
+assert.notEqual(stationOf('unknown-plugin'),stationOf('read_file'))
+console.log('PASS: independent tool positions, shortest rotation, fixed detent and repeated calls')
+
+const savedRecord = {id:'abc',taskId:'a',elapsedMs:1000,firstTextMs:200,contextWindow:8000,usage:{output_tokens:23,input_tokens:202,cache_read_input_tokens:40}}
+const liveRecord = {...savedRecord,usage:{output_tokens:42,input_tokens:222,cache_read_input_tokens:40}}
+const sample = modelReadout([savedRecord,{...savedRecord,id:'ignore',taskId:'b'}],new Map([['abc',liveRecord]]),'a')
+assert.equal(sample.total,304)
+assert.equal(sample.remaining,7696)
+assert.equal(sample.first,200)
+assert.equal(sample.rate,42)
+assert.equal(modelReadout([savedRecord],null,'old'),undefined)
+assert.deepEqual(taskTree([{id:'b',parent:'a'},{id:'a',parent:'root'},{id:'c',parent:'b'}]).map(t=>[t.id,t.level]),[['a',0],['b',1],['c',2]])
+console.log('PASS: task-scoped metrics, cache buckets, live updates and nested children')

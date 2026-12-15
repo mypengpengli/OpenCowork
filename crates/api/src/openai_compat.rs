@@ -194,9 +194,10 @@ impl OpenAiCompatClient {
                     ));
                 }
                 Ok(response) => return Ok(response),
-                Err(e)
-                    if (e.is_connect() || e.is_timeout()) && attempt < self.profile.max_retries =>
-                {
+                // A gateway can close the socket before sending headers. Reqwest
+                // reports that as a request error even if connect() succeeded.
+                // Retry this request only. Stream reads and tools stay outside this loop.
+                Err(e) if retryable_transport_error(&e) && attempt < self.profile.max_retries => {
                     std::thread::sleep(retry_delay_without_response(attempt));
                 }
                 Err(e) if e.is_timeout() => {
@@ -204,14 +205,14 @@ impl OpenAiCompatClient {
                         "provider_timeout: request timed out after {attempts} attempts"
                     ));
                 }
-                Err(e) if e.is_connect() => {
+                Err(e) if retryable_transport_error(&e) => {
                     return Err(format!(
-                        "provider_connection: connection failed after {attempts} attempts; check provider URL, proxy and network"
+                        "provider_connection: no HTTP response after {attempts} attempts; check provider URL, proxy and network"
                     ));
                 }
                 Err(_) => {
                     return Err(
-                        "provider_connection: connection failed; check provider URL, proxy and network"
+                        "provider_request: could not send request; check provider URL, headers and redirects"
                             .into(),
                     );
                 }
@@ -226,6 +227,12 @@ impl OpenAiCompatClient {
             self.profile.resolved_base_url().trim_end_matches('/')
         )
     }
+}
+
+fn retryable_transport_error(error: &reqwest::Error) -> bool {
+    !error.is_builder()
+        && !error.is_redirect()
+        && (error.is_timeout() || error.is_connect() || error.is_request())
 }
 
 fn is_retryable_status(status: u16) -> bool {
@@ -915,6 +922,11 @@ mod tests {
                     .unwrap_or(0);
                 let mut body = vec![0_u8; content_length];
                 stream.read_exact(&mut body).expect("read request body");
+                if status == 0 {
+                    // Drop an accepted request before writing any HTTP response.
+                    count += 1;
+                    continue;
+                }
                 let (reason, response_body) = if status == 200 {
                     ("OK", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
                 } else {
@@ -1048,6 +1060,39 @@ mod tests {
         let profile = OpenAiCompatProfile::openai();
         assert_eq!(profile.base_url, DEFAULT_OPENAI_BASE_URL);
         assert_eq!(profile.max_retries, 2);
+    }
+
+    #[test]
+    fn retries_disconnect_before_headers_until_success() {
+        let (base_url, server) = start_http_sequence(vec![0, 0, 200]);
+        let response = mock_client(base_url, 2)
+            .send(&test_request(), true)
+            .expect("gateway recovered");
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(server.join().unwrap(), 3);
+    }
+
+    #[test]
+    fn disconnect_respects_zero_and_limited_retries() {
+        for retries in [0, 1] {
+            let attempts = retries as usize + 1;
+            let (base_url, server) = start_http_sequence(vec![0; attempts]);
+            let error = mock_client(base_url, retries)
+                .send(&test_request(), false)
+                .expect_err("gateway closed");
+            assert!(error.starts_with("provider_connection:"));
+            assert!(error.contains(&format!("after {attempts} attempts")));
+            assert_eq!(server.join().unwrap(), attempts);
+        }
+    }
+
+    #[test]
+    fn invalid_header_is_not_a_transient_connection_error() {
+        let mut client = mock_client("http://127.0.0.1:1".into(), 2);
+        client.api_key = "invalid\nsecret".into();
+        let error = client.send(&test_request(), true).unwrap_err();
+        assert!(error.starts_with("provider_request:"));
+        assert!(!error.contains("secret"));
     }
 
     #[test]

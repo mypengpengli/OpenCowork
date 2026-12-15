@@ -260,6 +260,7 @@ pub(super) fn start(state: ShellState) {
                     let _lease = lease;
                     let _capacity = capacity;
                     let payload = ChatRequest {
+                        background: false,
                         turn_id: Some(run),
                         session_id: Some(session.clone()),
                         input: job["text"].as_str().unwrap_or("").into(),

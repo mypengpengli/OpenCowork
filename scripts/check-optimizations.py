@@ -25,9 +25,10 @@ def run(executable):
                     system=' '.join(m.get('content','') for m in messages if m['role']=='system')
                     if 'Independently check' in system:
                         data=json.loads(messages[-1]['content']);text=json.dumps({'completed':True,'reason':'The fixture verification returned success','evidenceIds':[e['id'] for e in data['evidence']]})
-                    elif 'propose at most one reusable' in system:
-                        data=json.loads(messages[-1]['content']);text=json.dumps({'title':'Fixture verification','description':'When checking a fixture','steps':'Read the fixture and run its check.','checks':'Verify fixture output.','fallback':'Reobserve on error.','evidenceIds':[e['id'] for e in data['evidence'][:2]]})
-                    elif 'Extract at most 3' in system:text=json.dumps({'notes':[{'title':'Fixture fact','fact':'The fixture uses Rust.'}]})
+                    elif 'extractNotes' in system:
+                        data=json.loads(messages[-1]['content'])
+                        ids=[e['id'] for e in data['transcript'] if e.get('kind')=='result' and not e.get('error') and e.get('tool') in ('read_file','bash')]
+                        text=json.dumps({'notes':[], 'procedure':{'title':'Fixture verification','description':'When checking a fixture','steps':'Read the fixture and run its check.','checks':'Verify fixture output.','fallback':'Reobserve on error.','evidenceIds':ids}})
                     elif any(m.get('content') and isinstance(m['content'],list) for m in messages):text='red'
                     elif b.get('tools'):tool=('probe_stamp',{'value':7})
                     else:text='OK'

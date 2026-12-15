@@ -157,7 +157,7 @@ export function initWorkflows({ state, request, composer, status, prepareTask, o
   steering.addEventListener('input', updateControls); goalNext.addEventListener('change', renderGoal)
   document.querySelector('.workspace-tools').addEventListener('ui:action-done', () => { updateControls(); renderTakeover() })
   updateControls(); renderGoal()
-  return { panels: { goalPanel, review, search, memories, learning, trees }, takeover, summary, host, updateControls,
+  return { refreshGoal, panels: { goalPanel, review, search, memories, learning, trees }, takeover, summary, host, updateControls,
     localize: () => { ui.localize(document); renderGoal(); renderTakeover() },
     requestExtras: text => { const enabled = goalNext.checked; goalNext.checked = false; renderGoal(); return enabled ? { goal: text } : {} } }
 }

@@ -52,7 +52,10 @@ pub fn write(path: &Path, content: &str, expected: Option<&str>) -> Result<Value
         let _ = std::fs::remove_file(&temp);
     }
     result.map_err(|e| e.to_string())?;
-    Ok(json!({"path":path,"written":true,"version":after_version,"snapshotId":id}))
+    Ok(
+        json!({"path":path,"written":true,"version":after_version,"snapshotId":id,
+        "lineChanges":line_changes(before.as_deref().unwrap_or_default(),content)}),
+    )
 }
 
 pub fn restore(cwd: &Path, id: &str) -> Result<Value, String> {
@@ -82,4 +85,64 @@ pub fn restore(cwd: &Path, id: &str) -> Result<Value, String> {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
         Ok(json!({"restored":id}))
     }
+}
+
+// Count real line insertions and deletions at the time of this write, including
+// untracked files. Bound the unmatched region so a rewrite cannot stall a turn.
+fn line_changes(before: &str, after: &str) -> Option<Value> {
+    if before == after {
+        return Some(json!({"added":0,"removed":0}));
+    }
+    if before.is_empty() || after.is_empty() {
+        return Some(json!({"added":after.lines().count(),"removed":before.lines().count()}));
+    }
+    if before.len().saturating_add(after.len()) > 8 * 1024 * 1024 {
+        return None;
+    }
+    let old: Vec<_> = before.lines().collect();
+    let new: Vec<_> = after.lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &old[head..old.len() - tail];
+    let new = &new[head..new.len() - tail];
+    if old.len().saturating_mul(new.len()) > 4_000_000 {
+        return None;
+    }
+    let mut row = vec![0usize; new.len() + 1];
+    for a in old {
+        let mut prev = 0;
+        for (j, b) in new.iter().enumerate() {
+            let next = if a == b {
+                prev + 1
+            } else {
+                row[j].max(row[j + 1])
+            };
+            prev = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    let common = row[new.len()];
+    Some(json!({"added":new.len()-common,"removed":old.len()-common}))
+}
+
+#[test]
+fn line_delta_handles_multiple_writes_and_limits() {
+    assert_eq!(
+        line_changes("a\nb\nc\nd", "a\nq\nc\nd\ne"),
+        Some(json!({"added":2,"removed":1}))
+    );
+    assert_eq!(
+        line_changes("", "a\r\nb\n"),
+        Some(json!({"added":2,"removed":0}))
+    );
+    assert_eq!(
+        line_changes("a\nb", "a"),
+        Some(json!({"added":0,"removed":1}))
+    );
+    assert!(line_changes(&"a\n".repeat(3000), &"b\n".repeat(3000)).is_none());
 }

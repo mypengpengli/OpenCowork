@@ -2,18 +2,76 @@ import json, os, socket, subprocess, tempfile, time, threading, http.server, url
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
+# Hold a model response until the UI has switched sessions or added instructions.
+release_reads = threading.Event()
+release_gateway = threading.Event()
+requests_seen = {'gateway drop':0, 'gateway down':0, 'drop this turn':0, 'after write':0}
+
 class Model(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def do_POST(self):
+        try:
+            self.stream()
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
+            # The stop button terminates the worker and its local model socket.
+            pass
+    def stream(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if not body.get('stream'):
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps({'choices':[{'message':{'content':'summary'},'finish_reason':'stop'}]}).encode()); return
+        last = next((str(m['content']) for m in reversed(body['messages']) if m['role']=='user'), '')
+        for name in ('gateway drop', 'gateway down', 'drop this turn'):
+            if name in last:
+                requests_seen[name] += 1
+                if name.startswith('gateway'):
+                    release_gateway.wait(20)
+                    if name == 'gateway down' or requests_seen[name] <= 2:
+                        return  # accepted request but no HTTP response
+        if 'review fixture lines' in last and sum(m['role']=='tool' for m in body['messages']) == 1:
+            requests_seen['after write'] += 1
+            if requests_seen['after write'] == 1:
+                return
         self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
         def emit(delta, reason=None):
             self.wfile.write(('data: '+json.dumps({'choices':[{'index':0,'delta':delta,'finish_reason':reason}]})+'\n\n').encode()); self.wfile.flush()
         if any('You are organizing durable project memory.' in str(m.get('content')) for m in body['messages'] if m['role'] == 'system'):
             emit({'content':'{}'}); emit({},'stop')
+            self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush(); return
+        if 'drop this turn' in last:
+            emit({'content':'Partial result kept.'})
+            time.sleep(.15)
+            return
+        if 'review fixture lines' in last:
+            seen = sum(m['role']=='tool' for m in body['messages'])
+            steps = [{'title':'Write evidence','status':'completed','check':'File exists','evidence':'Wrote summary.txt'}]
+            tools = [('write_file',{'path':'summary.txt','content':'first\nsecond\n'}),
+                     ('edit_file',{'path':'summary.txt','old_string':'first','new_string':'changed'}),
+                     ('UpdatePlan',{'goal':'Review fixture','steps':steps})]
+            if seen < len(tools):
+                name, data = tools[seen]
+                emit({'tool_calls':[{'index':0,'id':'check-'+str(seen),'function':{'name':name,'arguments':json.dumps(data)}}]})
+                emit({},'tool_calls')
+            else:
+                emit({'content':'Fixture review complete.'})
+                emit({},'stop')
+            self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush(); return
+        if 'batch read' in last:
+            if not any(m['role']=='tool' for m in body['messages']):
+                release_reads.wait(45)
+                for i in range(12):
+                    emit({'tool_calls':[{'index':i,'id':f'read-{i}','function':{
+                        'name':'read_file','arguments':json.dumps({'path':f'file-{i+1}.txt'})}}]})
+                emit({},'tool_calls')
+                self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":700,"completion_tokens":50}}\n\n')
+            else:
+                emit({'content':'Batch finished.'})
+                self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":800,"completion_tokens":10}}\n\n')
+                emit({},'stop')
+            self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush(); return
+        if 'UI next' in last:
+            emit({'content':'Independent response.'})
+            emit({},'stop')
             self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush(); return
         if any('UI created task' in str(m.get('content')) for m in body['messages']):
             if not any(m['role']=='tool' for m in body['messages']):
@@ -38,11 +96,16 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
 with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
     root=Path(work); project=root/'project'; config=root/'config'
     (project/'.opencowork').mkdir(parents=True); config.mkdir()
+    for i in range(1,12):
+        (project/f'file-{i}.txt').write_text(f'Evidence {i}',encoding='utf-8')
     (project/'ui.txt').write_text('UI evidence',encoding='utf-8')
-    (project/'.opencowork/settings.json').write_text(json.dumps({'model':'ui-fixture','provider':{'name':'UI fixture','apiKeyEnv':'UI_FIXTURE_KEY','baseUrl':f'http://127.0.0.1:{server.server_port}/v1','maxRetries':0},'permissionMode':'read-only','teamMemorySync':{'enabled':False}}))
+    (project/'.opencowork/settings.json').write_text(json.dumps({'model':'ui-fixture','provider':{'name':'UI fixture','apiKeyEnv':'UI_FIXTURE_KEY','baseUrl':f'http://127.0.0.1:{server.server_port}/v1','maxRetries':2},'permissionMode':'read-only','teamMemorySync':{'enabled':False}}))
     with socket.socket() as sock: sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
     env={k:v for k,v in os.environ.items() if not k.startswith('OPENCOWORK_')}
     env.update(OPENCOWORK_CONFIG_HOME=str(config),OPENCOWORK_SHELL_PORT=str(port),UI_FIXTURE_KEY='fixture-only',NO_PROXY='localhost,127.0.0.1')
+    park = root/'park'
+    park.mkdir()
+    env['OPENCOWORK_DESKTOP_PARK_DIR']=str(park)
     host=subprocess.Popen([os.environ.get('OC_UI_EXE',str(Path(os.environ['LOCALAPPDATA'])/'OpenClaw/target/debug/opencowork-shell.exe'))],cwd=project,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=0x08000000)
     try:
         for _ in range(200):
@@ -131,7 +194,10 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
                 page.locator('#composer-form').evaluate('(form)=>form.requestSubmit()')
             assert turn.value.request.post_data_json['openedMaterialId'] == material_id
             expect(page.locator('#composer-permission')).to_be_enabled(timeout=15000)
-            page.locator('#nav-memory-button').click()
+            expect(page.locator('.sidebar-destinations [data-view="memory"], .sidebar #background-button')).to_have_count(0)
+            page.locator('#nav-settings-button').click()
+            page.locator('[data-settings-tab="memory"]').click()
+            page.locator('#open-memory-library').click()
             library.get_by_role('tab', name='Wiki').click()
             wiki = page.locator('#memory-tab-wiki')
             wiki.get_by_placeholder('主题名称，例如 Windows 发布').fill('测试项目发布')
@@ -281,8 +347,231 @@ with tempfile.TemporaryDirectory(prefix='oc-upgrades-ui-') as work:
             assert chat_area['y'] < 85 and chat_area['height'] > 500, chat_area
             no_key_page.locator('#composer-model').select_option('__configure__')
             expect(no_key_page.locator('#settings-provider-panel')).to_be_visible()
+            def exercise_turns(tab):
+                tab.set_viewport_size({'width':1366,'height':768})
+                tab.locator('#settings-back-button').click()
+                tab.locator('#tool-dial-toggle').click()
+                text = tab.locator('#composer-input')
+                dial = tab.locator('#dial-count')
+                def send(value):
+                    tab.locator('#new-session-button').click()
+                    text.fill(value)
+                    text.press('Enter')
+                def finished():
+                    expect(tab.locator('#composer-permission')).to_be_enabled(timeout=15000)
+                def start_batch(label):
+                    release_reads.clear()
+                    send('batch read ' + label)
+                    expect(tab.locator('#stop-button')).to_be_enabled()
+                    expect(text).to_be_editable()
+                tab.set_viewport_size({'width':980,'height':680})
+                box = tab.locator('#tool-dial').bounding_box()
+                assert box['x'] >= 0 and box['x'] + box['width'] <= 981 and box['height'] > 400, box
+                rotor = tab.locator('.dial-wheel .dial-rotor')
+                expect(rotor).to_be_visible()
+                expect(tab.locator('.dial-categories .dial-sector')).to_have_count(6)
+                expect(tab.locator('.dial-wheel .dial-slot')).to_have_count(20)
+                def check_arc():
+                    # The axle stays outside the left edge at every panel size.
+                    assert rotor.evaluate('''el => {
+                        const port = el.closest('.dial-face').getBoundingClientRect()
+                        const wheel = el.getBoundingClientRect()
+                        return getComputedStyle(el.closest('.dial-face')).overflow === 'clip' &&
+                          wheel.x + wheel.width/2 < port.x && wheel.width > 3*port.width
+                    }''')
+                check_arc()
+                tab.set_viewport_size({'width':1700,'height':612})
+                check_arc()
+                assert tab.locator('.dial-face').evaluate('''face =>
+                    face.querySelector('#dial-in-count').getBoundingClientRect().bottom <= face.getBoundingClientRect().bottom''')
+                assert tab.locator('#tool-dial').evaluate('(p) => p.scrollWidth <= p.clientWidth')
+                tab.set_viewport_size({'width':1366,'height':768})
+                start_batch('one')
+                expect(tab.locator('#dial-elapsed')).to_be_visible()
+                expect(tab.locator('#dial-elapsed')).not_to_have_text('00:00')
+                expect(tab.locator('.dial-sweep')).to_have_css('animation-name', 'dial-scan')
+                text.fill('batch read with notes')
+                tab.locator('#steer-now').click()
+                expect(text).to_have_value('')
+                release_reads.set()
+                finished()
+                expect(tab.locator('#dial-elapsed')).to_be_hidden()
+                expect(tab.locator('.dial-sweep')).to_have_css('animation-name', 'none')
+                expect(dial).to_have_text('12')
+                expect(tab.locator('#dial-error-count')).to_have_text('1')
+                expect(tab.locator('#dial-target')).to_have_text('file-12.txt')
+                sector = tab.locator('.dial-sector').first
+                # Only the active slot should settle level at the reader.
+                tab.wait_for_function("""() => {
+                  const rotor = document.querySelector('.dial-rotor')
+                  const active = rotor.querySelector('[data-active=yes] .dial-slot-face')
+                  if (rotor.getAnimations().length || !active) return false
+                  return Math.abs(active.getCTM().b) < .001 && active.getCTM().a > 0
+                }""",timeout=3800)
+                active = tab.locator('.dial-slot[data-active=yes]')
+                expect(active.locator('.dial-total')).to_have_text('×12')
+                expect(active.locator('.dial-log')).to_have_count(5)
+                expect(active.locator('.dial-log').last).to_contain_text('file-12.txt')
+                expect(tab.locator('#dial-in-count')).to_have_text('11')
+                expect(tab.locator('#dial-out-count')).to_have_text('0')
+                expect(sector).to_have_attribute('title', '读取\nfile-12.txt')
+                check_arc()
+                active.locator('.dial-plate').click()
+                expect(sector).to_have_attribute('aria-pressed','true')
+                sector.click()
+                expect(sector).to_have_attribute('aria-pressed','false')
+                sector.focus()
+                sector.press('Enter')
+                expect(tab.locator('#dial-filter')).to_contain_text('读取 (12)')
+                tab.locator('#dial-filter').click()
+                expect(sector).to_have_attribute('aria-pressed','false')
+                tab.locator('#dial-issues button').first.click()
+                expect(tab.locator('#block-viewer-content')).to_contain_text('file-12.txt')
+                tab.locator('#block-viewer-close-button').click()
+                tab.locator('#dial-motion-toggle').click()
+                first = tab.locator('.conversation-main').filter(has_text='batch read one')
+                first.click()
+                expect(dial).to_have_text('12')
+                first.hover()
+                tab.locator('.conversation-item').filter(has_text='batch read one').locator('.conversation-pin').click()
+                expect(tab.locator('#session-list summary').first).to_contain_text('置顶')
+                send('drop this turn')
+                resume = tab.locator('#message-list').get_by_role('button',name='继续任务')
+                expect(resume).to_be_enabled(timeout=15000)
+                assert requests_seen['drop this turn'] == 1, requests_seen
+                expect(tab.locator('#message-list')).to_contain_text('Partial result kept.')
+                text.fill('保留我的草稿')
+                resume.click()
+                assert text.input_value().startswith('保留我的草稿')
+                expect(tab.locator('#background-button')).to_be_hidden()
+                tab.locator('#composer-add').click()
+                tab.locator('#composer-tools-menu').get_by_role('button',name='后台任务',exact=True).click()
+                expect(tab.locator('#background-dialog')).to_be_visible()
+                tab.locator('#background-close').click()
+                for name in ('gateway drop', 'gateway down'):
+                    release_gateway.clear()
+                    send('UI next ' + name)
+                    expect(tab.locator('#stop-button')).to_be_enabled()
+                    tab.locator('#new-session-button').click()
+                    text.fill('B draft')
+                    expect(tab.locator('#background-button')).to_be_visible()
+                    release_gateway.set()
+                    toast = tab.locator('#turn-toast')
+                    expect(toast).to_contain_text(name, timeout=15000)
+                    assert requests_seen[name] == 3, requests_seen
+                    expect(text).to_have_value('B draft')
+                    expect(tab.locator('#message-list')).not_to_contain_text(name)
+                    toast.click()
+                    if name == 'gateway drop':
+                        expect(tab.locator('#message-list')).to_contain_text('Independent response.')
+                    else:
+                        expect(tab.locator('#message-list')).to_contain_text('已尝试 3 次')
+                        expect(resume).to_be_enabled()
+                    expect(tab.locator('#background-button')).to_be_hidden()
+                print('PASS: background gateway retry, exhaustion, new drafts and no partial replay')
+                start_batch('background')
+                expect(tab.locator('.dial-sweep')).to_have_css('animation-name', 'none')
+                assert rotor.evaluate('(el) => el.getAnimations().length') == 0
+                text.fill('conversation A draft')
+                send('UI next B')
+                expect(tab.locator('#message-list')).to_contain_text('Independent response.')
+                release_reads.set()
+                expect(tab.locator('#turn-toast')).to_be_visible(timeout=15000)
+                expect(tab.locator('#message-list')).not_to_contain_text('batch read background')
+                expect(dial).to_have_text('00')
+                tab.locator('.conversation-main').filter(has_text='batch read background').click()
+                expect(text).to_have_value('conversation A draft')
+                expect(dial).to_have_text('12')
+                expect(tab.locator('#message-list')).not_to_contain_text('UI next B')
+                start_batch('queue')
+                text.fill('UI next queued')
+                tab.locator('#queue-next').click()
+                expect(text).to_have_value('')
+                tab.locator('#nav-history-button').click()
+                release_reads.set()
+                finished()
+                expect(tab.locator('#history-view')).to_be_visible()
+                tab.locator('#nav-chat-button').click()
+                expect(tab.locator('#message-list')).to_contain_text('UI next queued')
+                expect(dial).to_have_text('00')
+                start_batch('reload')
+                text.fill('Draft after browser reload')
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/desktop-session') as check:
+                    started=json.load(check)
+                assert started['running']==1
+                marker=park/(str(port)+'.'+started['id']+'.park')
+                marker.touch()
+                tab.goto('about:blank')
+                tab.wait_for_timeout(4100)
+                assert marker.exists() and host.poll() is None
+                marker.unlink()
+                tab.goto(f'http://127.0.0.1:{port}/')
+                tab.locator('#background-button').click()
+                tab.locator('.bg-row[data-status=running] .bg-open').click()
+                expect(tab.locator('#message-list')).to_contain_text('batch read reload')
+                tab.reload()
+                expect(tab.locator('#message-list')).to_contain_text('batch read reload')
+                expect(text).to_have_value('Draft after browser reload')
+                expect(tab.locator('#stop-button')).to_be_enabled()
+                expect(tab.locator('#background-count')).to_have_text('1')
+                second=root/'second'
+                second.mkdir()
+                tab.locator('#session-context-button').click()
+                tab.locator('#session-switch-workspace').click()
+                tab.locator('#workspace-browse').click()
+                expect(tab.locator('#workspace-directory-open')).to_be_enabled()
+                tab.locator('#workspace-directory-path').fill(str(second))
+                tab.locator('#workspace-directory-load').click()
+                expect(tab.locator('#workspace-directory-open')).to_be_enabled()
+                tab.locator('#workspace-directory-open').click()
+                expect(tab.locator('#workspace-picker-button')).to_contain_text('second')
+                tab.locator('#background-button').click()
+                expect(tab.locator('.bg-row[data-status=running]')).to_contain_text('batch read reload')
+                tab.locator('.bg-row[data-status=running] .bg-open').click()
+                expect(tab.locator('#message-list')).to_contain_text('batch read reload')
+                expect(text).to_have_value('Draft after browser reload')
+                release_reads.set()
+                expect(tab.locator('#message-list')).to_contain_text('Batch finished.',timeout=15000)
+                expect(dial).to_have_text('12')
+                expect(tab.locator('#dial-usage')).to_contain_text('1,560')
+                expect(tab.locator('#dial-rate')).not_to_contain_text('—')
+                tab.locator('#new-session-button').click()
+                tab.locator('#composer-permission').select_option('workspace-write')
+                text.fill('review fixture lines')
+                text.press('Enter')
+                expect(tab.locator('#message-list')).to_contain_text('Fixture review complete.',timeout=12000)
+                assert requests_seen['after write'] == 2, requests_seen
+                expect(tab.locator('#dial-out-count')).to_have_text('2')
+                expect(tab.locator('#dial-in-count')).to_have_text('0')
+                expect(tab.locator('.dial-slot[data-active=yes] .dial-tool')).to_have_text('任务计划')
+                expect(tab.locator('.dial-slot[data-used=yes]')).to_have_count(3)
+                expect(tab.locator('.dial-diff')).to_have_text('+3−1')
+                assert (project/'summary.txt').read_text(encoding='utf-8')=='changed\nsecond\n'
+                tab.locator('#dial-plan summary').click()
+                tab.locator('.dial-step').first.click()
+                expect(tab.locator('.execution-process[open] .message-row.is-search-match')).to_be_visible()
+                print('PASS: line changes across write and edit, plan to execution link')
+                start_batch('stop')
+                tab.locator('#new-session-button').click()
+                tab.locator('#background-button').click()
+                tab.locator('.bg-row').filter(has_text='batch read stop').locator('.bg-stop').click()
+                expect(tab.locator('.bg-row[data-status=cancelled]')).to_contain_text('batch read stop',timeout=15000)
+                tab.locator('#background-close').click()
+                print('PASS: reload, background snapshot, switch projects, rejoin, metrics and stop')
+            exercise_turns(no_key_page)
+            print('PASS: real file reads, live dial, pinning, drafts, steering, queue and background turns')
             assert not errors, errors
             browser.close()
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/desktop-session') as response:
+                identity=json.load(response)
+            assert not identity['running'], identity
+            marker=park/(str(port)+'.'+identity['id']+'.park')
+            marker.touch()
+            assert host.wait(12) == 0 and not marker.exists()
+            print('PASS: parked shell exits when idle')
         print('PASS: compact chat layout, overview overlay, provider setup route, streaming and conditional memory settings')
     finally:
-        host.terminate(); host.wait(10); server.shutdown()
+        release_gateway.set()
+        release_reads.set()
+        if host.poll() is None: host.terminate()
+        host.wait(10); server.shutdown()

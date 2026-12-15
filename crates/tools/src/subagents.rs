@@ -5,7 +5,7 @@ pub(super) fn spec() -> ToolSpec {
     ToolSpec {
         name: "Subagents", aliases: &[], exposure: ToolExposure::Core,
         required_permission: PermissionMode::ReadOnly,
-        description: "Delegate independent tasks to queued child agents. create needs a stable unique name and a complete task with user constraints and acceptance checks. Children start with fresh context and are read-only unless writable=true is explicitly requested. A writable child takes the workspace mutation lease. Default concurrency is 6, extra tasks queue. inspect returns the full result. wait blocks for at most 30 seconds. Use message to steer a running child, cancel to stop it, resume only after inspecting failed/interrupted effects. Depth and shared token/time limits apply.",
+        description: "Delegate independent tasks to queued child agents. create needs a stable unique name and a complete task with user constraints and acceptance checks. Children start with fresh context and are read-only unless writable=true is explicitly requested. A writable child takes the workspace mutation lease. Default concurrency is 6, extra tasks queue. list and wait return summaries. Use inspect for full results when truncated. wait blocks for at most 30 seconds. Use message to steer a running child, cancel to stop it, resume only after inspecting failed/interrupted effects. Depth and shared token/time limits apply.",
         input_schema: json!({"type":"object","additionalProperties":false,"properties":{
             "action":{"enum":["create","list","inspect","wait","message","cancel","resume"]},
             "name":{"type":"string"},"id":{"type":"string"},"task":{"type":"string"},
@@ -17,6 +17,29 @@ pub(super) fn spec() -> ToolSpec {
 pub(super) fn execute(input: &Value) -> Result<String, ToolError> {
     run(input).map(|v| v.to_string()).map_err(ToolError::new)
 }
+fn brief(task: &ChildTask) -> Value {
+    let mut data = json!(task);
+    data.as_object_mut().unwrap().remove("prompt");
+    let result = task.result.chars().take(1200).collect::<String>();
+    let mut truncated = result.len() < task.result.len();
+    data["result"] = result.into();
+    for field in ["affectedPaths", "evidence"] {
+        if let Some(items) = data[field].as_array_mut() {
+            truncated |= items.len() > 8;
+            items.truncate(8);
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    let preview = text.chars().take(200).collect::<String>();
+                    truncated |= preview.len() < text.len();
+                    *item = preview.into();
+                }
+            }
+        }
+    }
+    data["truncated"] = truncated.into();
+    data
+}
+
 fn run(input: &Value) -> Result<Value, String> {
     let group_id = std::env::var("OPENCOWORK_ROOT_TURN_ID")
         .map_err(|_| "Subagents require an active desktop/web turn")?;
@@ -89,7 +112,7 @@ fn run(input: &Value) -> Result<Value, String> {
         return serde_json::to_value(store.create(&task)?).map_err(|e| e.to_string());
     }
     if action == "list" {
-        return Ok(json!(store.tasks(&group.id)));
+        return Ok(Value::Array(store.tasks(&group.id).iter().map(brief).collect()));
     }
     let id = input["id"].as_str().ok_or("Missing task id")?;
     let task = store.task(id)?;
@@ -159,7 +182,7 @@ fn run(input: &Value) -> Result<Value, String> {
                             std::thread::sleep(std::time::Duration::from_millis(100));
                         }
                     }
-                    return Ok(json!(task));
+                    return Ok(brief(&task));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }

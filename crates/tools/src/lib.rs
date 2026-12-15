@@ -524,15 +524,27 @@ impl LazyLspService {
     }
 }
 
+fn tool_payload(input: &str) -> Result<Value, ToolError> {
+    if input.trim().is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_str(input)
+            .map_err(|error| ToolError::new(format!("tool input is not valid JSON: {error}")))
+    }
+}
+
 impl ToolExecutor for GlobalToolRegistry {
+    fn independent_read(&self, name: &str) -> Option<opencowork_runtime::IndependentRead> {
+        match name {
+            "read_file" => Some(|s| read_file(&tool_payload(s)?)),
+            "glob_search" => Some(|s| glob_search(&tool_payload(s)?)),
+            "grep_search" => Some(|s| grep_search(&tool_payload(s)?)),
+            _ => None,
+        }
+    }
+
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError> {
-        let payload = if input.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(input)
-                .map_err(|error| ToolError::new(format!("tool input is not valid JSON: {error}")))?
-        };
-        GlobalToolRegistry::execute(self, tool_name, &payload)
+        GlobalToolRegistry::execute(self, tool_name, &tool_payload(input)?)
     }
 
     fn definitions(&self) -> Vec<RuntimeToolDefinition> {
@@ -1080,7 +1092,8 @@ fn edit_file(input: &Value) -> Result<String, ToolError> {
         "path": path.display().to_string(),
         "updated": true,
         "version": result["version"],
-        "snapshotId": result["snapshotId"]
+        "snapshotId": result["snapshotId"],
+        "lineChanges": result["lineChanges"]
     })
     .to_string())
 }

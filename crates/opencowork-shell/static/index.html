@@ -34,9 +34,6 @@
           <button id="nav-history-button" class="sidebar-nav-button" type="button" data-view="history">
             <span class="sidebar-button-icon" aria-hidden="true">◷</span><span class="sidebar-button-label" data-i18n="settings.navHistory">历史</span>
           </button>
-          <button id="nav-memory-button" class="sidebar-nav-button" type="button" data-view="memory">
-            <span class="sidebar-button-icon" aria-hidden="true">▤</span><span class="sidebar-button-label" data-i18n="settings.tab.memory">记忆</span><span id="memory-nav-count" class="status-tag" hidden></span>
-          </button>
           <button id="nav-schedules-button" class="sidebar-nav-button" type="button" data-view="schedules">
             <span class="sidebar-button-icon" aria-hidden="true">&#9201;</span>
             <span class="sidebar-button-label" data-i18n="menu.schedules">定时任务</span>
@@ -88,9 +85,13 @@
               </button>
               <div id="session-context-menu" class="session-context-menu" role="menu" hidden>
                 <button id="session-reveal" type="button" role="menuitem">在资源管理器中打开</button>
+                <button id="session-switch-workspace" type="button" role="menuitem">切换项目…</button>
                 <button id="session-rename" type="button" role="menuitem">重命名会话</button>
               </div>
             </div>
+            <button id="background-button" type="button" class="status-tag utility-launch-button" aria-haspopup="dialog" aria-controls="background-dialog" hidden>
+              <span class="background-label">后台任务</span><b id="background-count"></b>
+            </button>
             <button id="session-overview-launch-button" class="status-tag utility-launch-button" type="button" aria-expanded="false" aria-controls="session-overview-drawer">
               会话概览
             </button>
@@ -288,6 +289,11 @@
                   <span class="slash-menu-hint">Esc 关闭</span>
                 </div>
               </section>
+              <div id="composer-followup" hidden>
+                <small id="delivery-status" role="status"></small>
+                <button type="button" id="queue-next"></button>
+                <button type="button" id="steer-now"></button>
+              </div>
               <textarea
                 id="composer-input"
                 rows="3"
@@ -323,42 +329,140 @@
             <div id="tool-dial" hidden>
               <div class="dial-instrument">
                 <div class="dial-face">
-                  <div class="dial-wheel"><i class="dial-band" aria-hidden="true"></i></div>
-                  <div class="dial-lock" aria-hidden="true"><i></i><b></b></div>
-                  <button class="dial-motion-toggle" id="dial-motion-toggle" type="button" aria-pressed="false"></button>
+                  <svg class="dial-wheel" viewBox="0 0 360 440" role="group" aria-labelledby="tool-dial-toggle">
+                    <defs>
+                      <linearGradient id="dial-metal" x2="0" y2="1">
+                        <stop stop-color="#fffefa"/><stop offset=".47" stop-color="#e9e6de"/>
+                        <stop offset=".68" stop-color="#faf9f6"/><stop offset="1" stop-color="#c5c2b9"/>
+                      </linearGradient>
+                      <linearGradient id="dial-glass">
+                        <stop stop-color="#716b5d" stop-opacity=".21"/><stop offset=".18" stop-color="#fff" stop-opacity=".74"/>
+                        <stop offset=".44" stop-color="white" stop-opacity=".12"/><stop offset=".85" stop-color="#615748" stop-opacity=".12"/>
+                        <stop offset="1" stop-color="#fff" stop-opacity=".9"/>
+                      </linearGradient>
+                      <linearGradient id="dial-fire" gradientUnits="userSpaceOnUse" x1="0" x2="17">
+                        <stop stop-color="#c38f24" stop-opacity="0"/><stop offset="1" stop-color="#ca8000"/>
+                      </linearGradient>
+                      <linearGradient id="dial-lit">
+                        <stop stop-color="#fff4ca"/><stop offset="1" stop-color="#ffe1a5"/>
+                      </linearGradient>
+                      <linearGradient id="dial-paper">
+                        <stop stop-color="#d3cfc4"/><stop offset=".34" stop-color="#fffefa"/>
+                        <stop offset=".9" stop-color="#f5f3ed"/><stop offset="1" stop-color="#b2afa4"/>
+                      </linearGradient>
+                      <path id="dial-pipe-w" d="M257 215H271Q281 215 281 225V261Q281 270 291 270H305" pathLength="1"/>
+                      <path id="dial-pipe-r" d="M257 225C288 225 259 378 304 378" pathLength="1"/>
+                      <path id="dial-cup" d="M312 333H332L349 385Q350 389 346 389H298Q294 389 295 385Z"/>
+                      <clipPath id="dial-amber"><circle cx="322" cy="278" r="19"/></clipPath>
+                      <clipPath id="dial-blue"><use href="#dial-cup"/></clipPath>
+                      <g id="dial-bolt" stroke="#868379" stroke-width=".65">
+                        <circle r="2.1" fill="url(#dial-metal)"/><path d="M-1.1 1L1.1 -1"/>
+                      </g>
+                    </defs>
+                    <g class="dial-rotor"></g>
+                    <g class="dial-assembly" fill="none" stroke="#aba79d" stroke-width=".85" aria-hidden="true">
+                      <path d="M229 -4Q286 220 229 444" stroke="#898578" stroke-width="8"/>
+                      <path d="M229 -4Q286 220 229 444" stroke="#eeece6" stroke-width="7"/>
+                      <path d="M229 -4Q286 220 229 444" stroke="#aeaba1" stroke-width="4.5"/>
+                      <path d="M229 -4Q286 220 229 444" stroke="#fffdf7" stroke-width="3.4"/>
+                      <path class="dial-sweep" d="M229 -4Q286 220 229 444" pathLength="100" stroke-dasharray=".3 1.4"/>
+                      <path d="M245 81H264Q291 81 291 106V249Q291 262 304 262M252 135H266Q286 135 286 155V250Q286 266 305 266M254 290C281 290 263 385 299 385M257 254C281 254 267 381 304 381" stroke-width="2"/>
+                      <g stroke="#fcfbf7" stroke-width="5"><use href="#dial-pipe-w"/><use href="#dial-pipe-r"/></g>
+                      <g stroke-width="3">
+                        <use href="#dial-pipe-w" stroke="#dcaa40"/><use href="#dial-pipe-r" stroke="#49a6c4"/>
+                      </g>
+                      <g stroke="#fff" stroke-width="1" opacity=".72"><use href="#dial-pipe-w"/><use href="#dial-pipe-r"/></g>
+                      <use class="dial-pulse dial-to-amber" href="#dial-pipe-w" stroke="#ed9c04"/>
+                      <use class="dial-pulse dial-to-blue" href="#dial-pipe-r" stroke="#0089cb"/>
+                      <path d="M244 77h6v8h-6zM251 131h6v8h-6zM253 250h7v8h-7zM251 286h7v8h-7zM299 259h7v13h-7zM296 374h7v12h-7z" fill="url(#dial-metal)"/>
+                      <path d="M322 224v32M318 224v32M326 224v32M322 297v40M318 297v40M326 297v40"/>
+                      <path d="M316 98V135Q316 143 324 143H340Q347 143 347 150V211Q347 221 341 221H329" stroke-width="3"/>
+                      <path d="M316 98V135Q316 143 324 143H340Q347 143 347 150V211Q347 221 341 221H329" stroke="#fff"/>
+                      <g fill="url(#dial-metal)">
+                        <rect x="315" y="157" width="14" height="78" rx="4"/>
+                        <rect x="317" y="151" width="10" height="8"/>
+                        <path d="M312 169h20v6h-20zM312 217h20v6h-20zM313 235h18v5h-18z"/>
+                      </g>
+                      <path d="M322 178v35" stroke="#615d53" stroke-width="4"/>
+                      <path class="dial-coil" d="M322 178v35" stroke="#ffcb63" stroke-width="2.5"/>
+                      <g fill="url(#dial-paper)">
+                        <circle cx="322" cy="278" r="23"/>
+                        <rect x="310" y="298" width="24" height="6" rx="1"/>
+                        <rect x="311" y="326" width="22" height="8" rx="2"/>
+                        <rect x="297" y="391" width="50" height="51"/>
+                      </g>
+                      <g fill="#f5f2e9">
+                        <circle cx="322" cy="278" r="19"/><use href="#dial-cup"/>
+                      </g>
+                      <g clip-path="url(#dial-amber)">
+                        <g class="dial-level" id="dial-out-level" stroke="#ab7717" fill="#ffc04a">
+                          <path d="M301 259Q311 256 322 259T344 259V303H301Z"/>
+                        </g>
+                      </g>
+                      <g clip-path="url(#dial-blue)">
+                        <g class="dial-level" id="dial-in-level" stroke="#348ca7" fill="#6fcbe9">
+                          <path d="M294 333Q308 329 322 333T350 333V394H294Z"/>
+                        </g>
+                      </g>
+                      <g fill="url(#dial-glass)">
+                        <circle cx="322" cy="278" r="19"/><use href="#dial-cup"/>
+                      </g>
+                      <path d="M304 275h4m-4 4h6m-5 4h3m-1 74h6m-7 5h4m-6 5h7m-8 5h5m-7 5h8m-9 5h5"/>
+                      <g fill="url(#dial-metal)">
+                        <rect x="292" y="389" width="60" height="8" rx="2"/>
+                        <rect x="311" y="309" width="22" height="6"/>
+                        <rect x="308" y="318" width="28" height="4"/>
+                        <rect x="305" y="403" width="34" height="19" rx="2"/>
+                      </g>
+                      <use href="#dial-bolt" x="300" y="393"/><use href="#dial-bolt" x="344" y="393"/>
+                      <path d="M304 428h36m-36 4h36m-36 4h36"/>
+                      <g class="dial-impact"></g>
+                      <path d="M219 220H260" stroke="#926522"/>
+                      <path d="M216 220l10 -4v8Z" fill="#b57912" stroke="none"/>
+                      <rect x="253" y="211" width="10" height="18" rx="1" fill="url(#dial-metal)"/>
+                      <circle cx="258" cy="220" r="3.1" fill="#ffcc60" stroke="#926522"/>
+                    </g>
+                    <g class="dial-gauge-labels" text-anchor="middle">
+                      <rect x="291" y="242" width="65" height="186" fill="transparent"/>
+                      <text id="dial-out-count" x="322" y="283"></text>
+                      <text id="dial-in-count" x="322" y="414"></text>
+                    </g>
+                  </svg>
                   <div class="dial-counter">
-                    <strong id="dial-count">00</strong>
                     <span data-i18n="dial.calls">本轮调用</span>
+                    <strong id="dial-count">00</strong>
+                    <span id="dial-elapsed" hidden></span>
                   </div>
+                  <button class="dial-motion-toggle" id="dial-motion-toggle" type="button"></button>
                 </div>
                 <div class="dial-readout">
-                  <span class="dial-signal" aria-hidden="true"></span>
-                  <span id="dial-status" role="status"></span>
-                  <div class="dial-readout-text">
-                    <strong id="dial-tool-name"></strong>
-                    <span id="dial-target" hidden></span>
-                  </div>
+                  <div class="dial-line"><strong id="dial-tool-name"></strong><span id="dial-status" role="status"></span></div>
+                  <span id="dial-target" hidden></span>
                 </div>
               </div>
-              <section class="dial-telemetry" aria-labelledby="dial-telemetry-title">
-                <div class="dial-telemetry-header">
-                  <h3 id="dial-telemetry-title" data-i18n="dial.telemetry">本轮统计</h3>
-                  <span data-i18n="dial.trace">最近 24 次</span>
-                </div>
-                <div class="dial-trace" aria-hidden="true"></div>
-                <dl class="dial-metrics">
-                  <div><dt data-i18n="dial.done">成功</dt><dd id="dial-done-count">0</dd></div>
-                  <div><dt data-i18n="dial.pending">待返回</dt><dd id="dial-pending-count">0</dd></div>
-                  <div><dt data-i18n="dial.failed">失败</dt><dd id="dial-error-count">0</dd></div>
-                </dl>
-                <div class="dial-history" hidden>
+              <div class="dial-categories"></div>
+              <div class="dial-trace" aria-hidden="true"></div>
+              <dl class="dial-metrics">
+                <div><dt data-i18n="dial.done">成功</dt><dd id="dial-done-count">0</dd></div>
+                <div><dt data-i18n="dial.pending">待返回</dt><dd id="dial-pending-count">0</dd></div>
+                <div><dt data-i18n="dial.failed">失败</dt><dd id="dial-error-count">0</dd></div>
+              </dl>
+              <div id="dial-issues" hidden></div>
+              <div id="dial-telemetry" hidden>
+                <div class="dial-line"><b id="dial-usage"></b><span id="dial-balance"></span></div>
+                <div class="dial-capacity"><i></i></div>
+                <div class="dial-line"><span id="dial-first"></span><span id="dial-rate"></span></div>
+              </div>
+              <div id="dial-plan" hidden></div>
+              <div id="dial-children" hidden></div>
+              <div id="dial-files" hidden></div>
+              <section id="dial-history" class="dial-history" hidden>
+                <div class="dial-line">
                   <h4 data-i18n="dial.history">最近调用</h4>
-                  <ul></ul>
+                  <button type="button" class="dial-link" id="dial-filter" hidden></button>
+                  <button type="button" id="dial-all"></button>
                 </div>
-                <div class="dial-legend">
-                  <h4 data-i18n="dial.scale">工具刻度</h4>
-                  <dl class="dial-breakdown" aria-label="工具分布"></dl>
-                </div>
+                <ul></ul>
               </section>
             </div>
           </aside>
@@ -550,6 +654,7 @@
             </div>
             <div class="page-actions">
               <button id="open-memory-library" class="primary-button" type="button" data-i18n="settings.openMemory">打开记忆库</button>
+              <span id="memory-nav-count" class="status-tag" hidden></span>
               <button id="open-memory-help" class="ghost-button" type="button" data-i18n="settings.memoryHelp">了解记忆如何工作</button>
             </div>
             <div class="settings-card-list"></div>
@@ -1317,6 +1422,14 @@
       </section>
       <p id="workspace-dialog-status" class="settings-card-copy" role="status"></p>
     </dialog>
+    <dialog id="background-dialog" class="workspace-dialog" aria-labelledby="background-title">
+      <div class="workspace-dialog-heading"><strong id="background-title">后台任务</strong>
+        <button type="button" id="background-close" class="icon-button">×</button></div>
+      <p class="settings-card-copy" id="background-hint"></p>
+      <div id="background-list"></div>
+      <p id="background-error" role="status"></p>
+    </dialog>
+    <button id="turn-toast" type="button" role="status" hidden></button>
     <script src="/app.js" type="module"></script>
   </body>
 </html>

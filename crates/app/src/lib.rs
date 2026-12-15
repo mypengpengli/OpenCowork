@@ -59,6 +59,8 @@ pub enum AppEvent {
         reason: String,
     },
     UserMessage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
         id: String,
         text: String,
     },
@@ -97,6 +99,7 @@ pub struct AppRuntime {
     config_home: PathBuf,
     permission_mode: PermissionMode,
     provider_override: Option<OpenAiCompatProfile>,
+    task_id: Option<String>,
     plugin_tools: Vec<PluginTool>,
     plugin_hooks: PluginHooks,
     mcp_bundle: McpRuntimeBundle,
@@ -120,6 +123,11 @@ struct EventObserver<'a> {
 }
 
 impl AppRuntime {
+    pub fn with_task_id(mut self, id: Option<String>) -> Self {
+        self.task_id = id;
+        self
+    }
+
     pub fn with_provider(mut self, profile: OpenAiCompatProfile) -> Self {
         self.provider_override = Some(profile);
         self
@@ -147,6 +155,7 @@ impl AppRuntime {
             config_home,
             permission_mode,
             provider_override: None,
+            task_id: None,
             plugin_tools,
             plugin_hooks,
             mcp_bundle,
@@ -277,6 +286,7 @@ impl AppRuntime {
         .with_context_config(context_optimizer_config(&self.config, model))
         .with_limits(execution_limits(&self.config))
         .with_user_context(user_context)
+        .with_task_id(self.task_id.clone())
         .with_tool_result_budget(tool_result_budget_config(
             &self.config,
             self.config_home.join("tool-results"),
@@ -537,6 +547,7 @@ impl RuntimeObserver for EventObserver<'_> {
 
     fn on_user_message(&mut self, id: &str, text: &str) {
         (self.sink)(AppEvent::UserMessage {
+            task_id: None,
             id: id.into(),
             text: text.into(),
         });

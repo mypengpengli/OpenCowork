@@ -369,6 +369,7 @@ mod tests {
             .stream(ApiRequest {
                 system_prompt: vec!["system".to_string()],
                 messages: vec![ConversationMessage {
+                    task_id: None,
                     context_generation: 0,
                     request_overhead_tokens: None,
                     finish_reason: None,

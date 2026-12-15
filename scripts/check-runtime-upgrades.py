@@ -372,6 +372,10 @@ def check(executable):
                 _, result = chat('nested-root-fixture', 'Delegate a nested verification with a single execution slot.')
                 nested = [t for t in api('/api/subagents')['tasks'] if t['group'] == 'fixture-nested-root-fixture']
                 assert result['status'] == 'completed' and len(nested) == 2 and all(t['status'] == 'completed' for t in nested), (result.get('error'), nested)
+                progress=api('/api/subagents?turn=fixture-nested-root-fixture')['tasks']
+                assert {task['id'] for task in progress} == {task['id'] for task in nested}
+                assert any(task['parent'] in {t['id'] for t in progress} for task in progress)
+                assert all('tokens' in t and 'prompt' not in t and 'result' not in t for t in progress)
                 print('PASS: nested delegation releases and reacquires a single execution slot', flush=True)
                 settings['permissionMode']='danger-full-access'
                 for fixture in ('process-pipe-fixture','process-pty-fixture','process-server-fixture','process-log-limit-fixture'):

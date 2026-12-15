@@ -1,3 +1,5 @@
+import { initBackground } from '/background.mjs'
+import { initInstrument } from '/instrument.mjs'
 import { initSettings } from '/settings-schema.mjs'
 import { renderMarkdown } from '/markdown.mjs'
 import { initMemoryLibrary } from '/memory-library.mjs'
@@ -33,11 +35,21 @@ function loadPaneState() {
   }
 }
 
+function savedKeys(key) {
+  try { return new Set(JSON.parse(localStorage.getItem('opencowork-' + key) || '[]')) }
+  catch { return new Set() }
+}
+function saveKeys(key, keys) {
+  localStorage.setItem('opencowork-' + key, JSON.stringify([...keys]))
+}
+
 const state = {
   bootstrap: null,
   workspaceEntries: [],
   sidebarGrouping: localStorage.getItem('opencowork-sidebar-grouping') || 'project',
-  collapsedProjects: new Set(),
+  collapsedProjects: savedKeys('collapsed'),
+  expandedProjects: savedKeys('expanded'),
+  pinned: savedKeys('pinned'),
   workspaceSwitching: false,
   sessionLoadToken: 0,
   locale: ['zh', 'en'].includes(localStorage.getItem('opencowork-shell-locale'))
@@ -47,6 +59,9 @@ const state = {
   openedMaterialId: null,
   currentSession: null,
   sending: false,
+  liveTurn: null,
+  turns: new Map(),
+  unread: new Map(),
   slashExecuting: false,
   activeTurnId: null,
   stopping: false,
@@ -516,7 +531,7 @@ const MESSAGES = {
     'sidebar.conversations': '会话列表',
     'sidebar.refresh': '刷新会话',
     'sidebar.search': '搜索会话',
-    'sidebar.searchPlaceholder': '搜索标题或摘要',
+    'sidebar.searchPlaceholder': '搜索项目、标题或摘要',
     'sidebar.noMatch': '没有匹配当前筛选条件的会话。',
     'sidebar.empty': '还没有已保存的会话。',
     'menu.chat': '对话',
@@ -1175,7 +1190,7 @@ const MESSAGES = {
     'sidebar.conversations': 'Conversations',
     'sidebar.refresh': 'Refresh sessions',
     'sidebar.search': 'Search sessions',
-    'sidebar.searchPlaceholder': 'Search titles or previews',
+    'sidebar.searchPlaceholder': 'Search projects or chats',
     'sidebar.noMatch': 'No sessions match the current filter.',
     'sidebar.empty': 'No saved sessions yet.',
     'menu.chat': 'Chat',
@@ -1971,6 +1986,8 @@ function sessionDisplayPreview(sessionDescriptor, fallbackSession = null) {
 }
 
 function sessionStateKey(sessionId) {
+  if (state.turns.has(sessionId)) return 'running'
+  if (state.unread.has(sessionId)) return state.unread.get(sessionId)
   if (state.currentSessionId === sessionId) return 'active'
   if (hasComposerDraft(sessionId)) return 'draft'
   return 'saved'
@@ -1978,6 +1995,9 @@ function sessionStateKey(sessionId) {
 
 function sessionStateLabel(sessionId) {
   const key = sessionStateKey(sessionId)
+  if (key === 'running') return state.locale === 'zh' ? '工作中' : 'Working'
+  if (key === 'unread') return state.locale === 'zh' ? '已完成' : 'Done'
+  if (key === 'interrupted') return state.locale === 'zh' ? '已中断' : 'Interrupted'
   if (key === 'active') return t('common.active')
   if (key === 'draft') return t('common.draft')
   return t('common.saved')
@@ -1990,6 +2010,7 @@ function matchesSessionQuery(session, rawQuery) {
     session?.id,
     session?.title,
     session?.preview,
+    session?.workspace,
   ]
     .filter(Boolean)
     .join(' ')
@@ -2256,6 +2277,7 @@ const ensureSlashCatalogLoaded = coalesceAsync(async () => {
 })
 
 function updateSlashMenuFromComposer() {
+  if (state.sending) return closeSlashMenu()
   const raw = slashQuery()
   if (!isSlashInput(raw) || selectedCapabilityInput(raw)) {
     closeSlashMenu()
@@ -2290,7 +2312,8 @@ function updateComposerState() {
   els.sendButton.classList.toggle('is-hidden', state.sending)
   els.sendButton.setAttribute('aria-label', t('composer.send'))
   els.sendButton.title = t('composer.send')
-  els.composerInput.readOnly = state.sending || state.slashExecuting
+  els.composerInput.readOnly = (state.sending && !state.activeTurnId) || state.slashExecuting
+  syncFollowup()
   els.stopButton.classList.toggle('is-hidden', !state.sending)
   els.stopButton.disabled = !state.activeTurnId || state.stopping
   els.stopButton.setAttribute('aria-label', t(state.stopping ? 'composer.stopping' : 'composer.stop'))
@@ -2551,7 +2574,7 @@ function buildPendingMessages() {
   if (!state.pendingTurn) return []
   return [
     ...(!state.pendingTurn.userAlreadySaved ? [{
-      role: 'user',
+      role: 'user', task_id: state.pendingTurn.id,
       blocks: [{ type: 'text', text: state.pendingTurn.userInput }],
       __pending: true,
       __pendingState: 'user',
@@ -2579,8 +2602,18 @@ function renderConversationSurface() {
   updateComposerState()
 }
 
+function providerErrorText(message) {
+  if (state.locale !== 'zh' || typeof message !== 'string') return message
+  const match = message.match(/^(?:The preceding turn did not complete: )?provider_(connection|timeout|request): (.*)$/)
+  if (!match) return message
+  if (match[1] === 'request') return '无法发送请求，请检查模型服务地址、请求头和重定向设置。'
+  const count = match[2].match(/after (\d+) attempts?/)?.[1]
+  const reason = match[1] === 'timeout' ? '模型请求超时' : '未收到模型服务的响应'
+  return reason + (count ? '（已尝试 ' + count + ' 次）' : '') + '。请检查服务地址、代理和网络，恢复后可点击「继续任务」。'
+}
+
 function setComposerStatus(message, isError = false) {
-  els.composerStatus.textContent = message
+  els.composerStatus.textContent = isError ? providerErrorText(message) : message
   els.composerStatus.dataset.tone = isError ? 'error' : 'default'
 }
 
@@ -3202,8 +3235,12 @@ function setView(view) {
   const enteringSettings = view === 'settings' && state.currentView !== 'settings'
   if (enteringSettings) settingsReturnView = state.currentView
   state.currentView = view
+  if (view === 'history') renderHistoryList()
+  if (view === 'chat' && state.unread.delete(state.currentSessionId)) renderSidebarSessions()
   els.body.classList.toggle('show-settings', view === 'settings')
   els.chatView.classList.toggle('is-hidden', view !== 'chat')
+  if (view === 'chat') instrument.render(buildVisibleMessages())
+  else instrument.pause()
   els.historyView.classList.toggle('is-hidden', view !== 'history')
   els.settingsView.classList.toggle('is-hidden', view !== 'settings')
   document.querySelector('#schedules-view').classList.toggle('is-hidden', view !== 'schedules')
@@ -3511,15 +3548,17 @@ function renderWorkspacePicker() {
   document.querySelector('#session-reveal').textContent = state.locale === 'zh' ? '在资源管理器中打开' : 'Open in file manager'
   document.querySelector('#session-rename').textContent = state.locale === 'zh' ? '重命名会话' : 'Rename conversation'
   document.querySelector('#session-rename').disabled = state.sending
+  document.querySelector('#session-switch-workspace').textContent = state.locale === 'zh' ? '切换项目…' : 'Switch project…'
   if (!active || document.querySelector('#session-context-menu').dataset.sessionId !== state.currentSessionId) closeSessionMenu()
   button.textContent = `▱ ${workspaceName(path) || (state.locale === 'zh' ? '选择工作区' : 'Choose workspace')} ▾`
   button.title = path; button.setAttribute('aria-label', state.locale === 'zh' ? '选择工作区' : 'Choose workspace')
-  button.disabled = state.sending || state.workspaceSwitching
+  button.disabled = (state.sending && !state.activeTurnId) || state.workspaceSwitching
   document.querySelector('#workspace-path-label').textContent = path
 }
 
 async function switchWorkspace(path, sessionId = null, match = null) {
-  if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
+  if (workspaceKey(path) === workspaceKey(state.bootstrap?.cwd) && !sessionId) return startNewSession()
+  if (state.sending && !state.activeTurnId) return setComposerStatus(t('composer.waiting'))
   if (state.workspaceSwitching) return
   persistComposerDraft(); state.workspaceSwitching = true; updateComposerState(); renderWorkspacePicker()
   try {
@@ -3579,8 +3618,7 @@ function initWorkspacePicker() {
   }
   async function openPicker(makeDefault = false) {
     choosingDefault = makeDefault
-    if (!makeDefault && (state.currentSessionId || state.currentSession || state.pendingTurn)) return
-    if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
+    if (state.sending && !state.activeTurnId) return setComposerStatus(t('composer.waiting'))
     document.querySelector('#workspace-dialog-title').textContent = makeDefault ? text('选择默认项目', 'Choose default project') : text('选择工作区', 'Choose workspace')
     filter.placeholder = text('搜索最近工作区', 'Search recent workspaces'); filter.setAttribute('aria-label', filter.placeholder)
     close.setAttribute('aria-label', t('common.close')); browse.textContent = text('打开文件夹…', 'Open folder…')
@@ -3592,6 +3630,7 @@ function initWorkspacePicker() {
   }
   selectDefaultProject = () => openPicker(true)
   document.querySelector('#workspace-picker-button').addEventListener('click', () => openPicker())
+  document.querySelector('#session-switch-workspace').onclick = () => { closeSessionMenu(); void openPicker() }
   close.addEventListener('click', () => dialog.close())
   dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close() } })
   filter.addEventListener('input', renderRecent)
@@ -4055,7 +4094,14 @@ function selectedProviderProfile() {
   return profiles.find((profile) => profile.active) || null
 }
 
+const sidebarPager = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting && entry.target.isConnected) entry.target.click()
+  }
+}, { root: els.sessionList, rootMargin: '80px' })
+
 function renderSidebarSessions() {
+  sidebarPager.disconnect()
   const sessions = sortedSessions(state.bootstrap?.sessions || [])
   const query = state.sessionFilter.trim().toLowerCase()
   const visible = query
@@ -4073,11 +4119,15 @@ function renderSidebarSessions() {
   }
 
   const groups = new Map()
-  function getGroup(path, label) {
-    const key = state.sidebarGrouping === 'project' ? workspaceKey(path) : label
+  const occupied = new Set(sessions.map(item => workspaceKey(item.workspace)))
+  const zh = state.locale === 'zh'
+  function getGroup(path, label, pinned = false) {
+    const key = pinned ? 'pinned:' : state.sidebarGrouping === 'project' ? workspaceKey(path) : 'time:' + label
     if (groups.has(key)) return groups.get(key)
     const section = document.createElement('details'); section.className = 'sidebar-project'
-    section.open = Boolean(query) || !state.collapsedProjects.has(key)
+    const local = !path || state.sidebarGrouping !== 'project' || workspaceKey(path) === workspaceKey(state.bootstrap?.cwd)
+    const initiallyOpen = Boolean(query) || (!state.collapsedProjects.has(key) && (local || state.expandedProjects.has(key)))
+    section.open = initiallyOpen
     const summary = document.createElement('summary'), name = document.createElement('span')
     name.textContent = label; summary.append(name); summary.title = path || label
     if (path && state.sidebarGrouping === 'project') {
@@ -4086,16 +4136,47 @@ function renderSidebarSessions() {
       open.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); void switchWorkspace(path) })
       summary.append(open)
       const entry = state.workspaceEntries.find(w => workspaceKey(w.path) === workspaceKey(path))
-      if (entry && !sessions.some(session => workspaceKey(session.workspace) === workspaceKey(path))) {
+      if (entry && !occupied.has(workspaceKey(path))) {
         summary.append(workspaceRemoveButton(entry))
       }
       section.classList.toggle('is-current', workspaceKey(path) === workspaceKey(state.bootstrap?.cwd))
     }
     const body = document.createElement('div'); body.className = 'sidebar-project-sessions'
-    section.append(summary, body); els.sessionList.append(section); groups.set(key, body)
-    section.addEventListener('toggle', () => { if (!query) { if (section.open) state.collapsedProjects.delete(key); else state.collapsedProjects.add(key) } })
-    return body
+    const items = []
+    let limit = 0
+    const more = document.createElement('button')
+    more.type = 'button'
+    more.className = 'sidebar-more'
+    function nextPage() {
+      sidebarPager.unobserve(more)
+      more.remove()
+      for (const [item, age] of items.slice(limit, limit + 40)) renderRow(body, item, age)
+      limit += 40
+      if (limit < items.length) {
+        more.textContent = (zh ? '更多会话 · ' : 'More chats · ') + (items.length - limit)
+        body.append(more)
+        sidebarPager.observe(more)
+      }
+    }
+    more.onclick = nextPage
+    section.append(summary, body)
+    els.sessionList.append(section)
+    groups.set(key, { items, populate: () => { if (section.open && !limit) nextPage() } })
+    let open = initiallyOpen
+    section.addEventListener('toggle', () => {
+      if (open === section.open || !section.isConnected) return
+      open = section.open
+      if (!query) {
+        state.collapsedProjects[open ? 'delete' : 'add'](key)
+        state.expandedProjects[open ? 'add' : 'delete'](key)
+        saveKeys('collapsed', state.collapsedProjects)
+        saveKeys('expanded', state.expandedProjects)
+      }
+      if (open && !limit) nextPage()
+    })
+    return groups.get(key)
   }
+  const pinned = visible.some(row => state.pinned.has(row.id)) ? getGroup('', zh ? '置顶' : 'Pinned', true) : null
   if (state.sidebarGrouping === 'project' && !query) {
     const paths = [state.bootstrap?.cwd, ...state.workspaceEntries.map(w => w.path)].filter(Boolean)
     paths.forEach(path => getGroup(path, workspaceName(path)))
@@ -4104,7 +4185,12 @@ function renderSidebarSessions() {
     const path = session.workspace
     const age = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(session.updatedAtUnixMs).setHours(0, 0, 0, 0)) / 86400000)
     const label = state.sidebarGrouping === 'project' ? (path ? workspaceName(path) : (state.locale === 'zh' ? '未归属项目' : 'Unassigned')) : t(age <= 0 ? 'history.today' : age === 1 ? 'history.yesterday' : 'history.earlier')
-    const container = getGroup(path, label)
+    const group = state.pinned.has(session.id) ? pinned : getGroup(path, label)
+    group.items.push([session, age])
+  })
+  for (const group of groups.values()) group.populate()
+
+  function renderRow(container, session, age) {
     const row = document.createElement('div')
     row.className = `conversation-item${state.currentSessionId === session.id ? ' is-active' : ''}`
 
@@ -4119,7 +4205,7 @@ function renderSidebarSessions() {
     const title = document.createElement('span')
     title.className = 'conversation-title'
     title.textContent = sessionDisplayTitle(session)
-    title.title = session.id
+    title.title = title.textContent + (session.workspace ? ' · ' + session.workspace : '')
 
     const footer = document.createElement('div')
     footer.className = 'conversation-footer'
@@ -4134,8 +4220,28 @@ function renderSidebarSessions() {
     statePill.className = `conversation-state conversation-state--${stateKey}`
     statePill.textContent = sessionStateLabel(session.id)
 
-    footer.appendChild(updated)
-    if (['running', 'pending', 'streaming'].includes(stateKey)) footer.appendChild(statePill)
+    if (['running', 'interrupted', 'unread', 'draft'].includes(stateKey)) {
+      statePill.title = statePill.textContent
+      statePill.setAttribute('aria-label', statePill.title)
+      statePill.textContent = ''
+      footer.append(statePill)
+    } else footer.append(updated)
+    row.dataset.sessionId = session.id
+    const pin = document.createElement('button')
+    const isPinned = state.pinned.has(session.id)
+    pin.type = 'button'
+    pin.className = 'conversation-pin'
+    pin.textContent = isPinned ? '★' : '☆'
+    pin.title = isPinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin')
+    pin.setAttribute('aria-label', pin.title)
+    pin.onclick = () => {
+      state.pinned[isPinned ? 'delete' : 'add'](session.id)
+      saveKeys('pinned', state.pinned)
+      state.collapsedProjects.delete('pinned:')
+      saveKeys('collapsed', state.collapsedProjects)
+      renderSidebarSessions()
+      if (!isPinned) els.sessionList.scrollTop = 0
+    }
 
     infoButton.appendChild(title)
     infoButton.appendChild(footer)
@@ -4150,10 +4256,10 @@ function renderSidebarSessions() {
       await deleteSession(session.id)
     })
 
-    row.appendChild(infoButton)
-    row.appendChild(deleteButton)
+    deleteButton.disabled = state.turns.has(session.id)
+    row.append(infoButton, pin, deleteButton)
     container.appendChild(row)
-  })
+  }
 }
 
 function renderChatSummary() {
@@ -4228,388 +4334,24 @@ function renderTurnStats() {
     state.turnStats.compacted === null ? '-' : state.turnStats.compacted ? t('common.yes') : t('common.no')
 }
 
-const dialSectors = [
-  { zh: '读取', en: 'Read', color: '#147e9c', tools: ['read', 'read_file'] },
-  { zh: '搜索', en: 'Find', color: '#997129', tools: ['glob_search', 'grep_search', 'glob', 'grep', 'toolsearch'] },
-  { zh: '编辑', en: 'Edit', color: '#a54c29', tools: ['edit', 'edit_file', 'write', 'write_file', 'apply_patch'] },
-  { zh: '终端', en: 'Shell', color: '#62589a', tools: ['bash', 'shell', 'run_command'] },
-  { zh: '交互', en: 'Control', color: '#2f775b', tools: ['browser', 'computer'] },
-  { zh: '其他', en: 'Other', color: '#63707e', tools: [] },
-]
-const dialPanel = document.querySelector('#tool-dial')
-const dialButton = document.querySelector('#tool-dial-toggle')
-const dialFace = dialPanel.querySelector('.dial-face')
-const dialWheel = dialFace.querySelector('.dial-wheel')
-const dialLock = dialFace.querySelector('.dial-lock')
-const dialLockAngle = 83
-const dialMotionToggle = document.querySelector('#dial-motion-toggle')
-const dialMotionQuery = matchMedia('(prefers-reduced-motion: reduce)')
-let dialMotionPreference = localStorage.getItem('opencowork-dial-motion')
-// Each colored arc shares its start and end angles with the engraved tool sector.
-dialWheel.style.setProperty('--sector-band', 'conic-gradient(from -30deg, ' +
-  dialSectors.map((sector, index) => {
-    const start = index * 360 / dialSectors.length
-    const end = (index + 1) * 360 / dialSectors.length
-    return `${sector.color} ${start}deg ${end - 1}deg, transparent ${end - 1}deg ${end}deg`
-  }).join(', ') + ')')
-// The scale moves with the rotor. Engraved values sit inside the outer tick ring.
-for (let degrees = 0; degrees < 360; degrees += 15) {
-  const angle = degrees * Math.PI / 180
-  const mark = document.createElement('span')
-  mark.className = 'dial-degree'
-  mark.setAttribute('aria-hidden', 'true')
-  mark.textContent = String(degrees).padStart(3, '0') + '°'
-  mark.style.setProperty('--slot-x', Math.sin(angle).toFixed(6))
-  mark.style.setProperty('--slot-y', (-Math.cos(angle)).toFixed(6))
-  dialWheel.append(mark)
-}
-const dialLabels = dialSectors.map((sector, index) => {
-  const angle = index * 2 * Math.PI / dialSectors.length
-  const label = document.createElement('div')
-  label.className = 'dial-sector'
-  label.style.setProperty('--slot-x', Math.sin(angle).toFixed(6))
-  label.style.setProperty('--slot-y', (-Math.cos(angle)).toFixed(6))
-  label.style.setProperty('--sector-color', sector.color)
-  const name = document.createElement('b')
-  const count = document.createElement('small')
-  const age = document.createElement('time')
-  const trend = document.createElement('div')
-  const targets = document.createElement('ol')
-  trend.className = 'dial-sector-trend'
-  trend.setAttribute('aria-hidden', 'true')
-  label.append(name, count, age, trend, targets)
-  dialWheel.append(label)
-  return { label, name, count, age, trend, targets }
-})
-const dialTrace = dialPanel.querySelector('.dial-trace')
-const dialBreakdown = dialPanel.querySelector('.dial-breakdown')
-const dialBreakdownItems = dialSectors.map(sector => {
-  const row = document.createElement('div')
-  row.style.setProperty('--sector-color', sector.color)
-  row.append(document.createElement('dt'), document.createElement('dd'))
-  dialBreakdown.append(row)
-  return row
-})
-const dialHistory = dialPanel.querySelector('.dial-history')
-const dialHistoryList = dialHistory.querySelector('ul')
-dialPanel.hidden = localStorage.getItem('opencowork-tool-dial') !== 'open'
-let dialCallKey = ''
-let dialRenderKey = ''
-let dialFeedback = []
-let dialRotation
-let dialPlaybackScope = ''
-let dialPlaybackId = ''
-let dialPlaybackTimer
-let dialHoldUntil = 0
-const dialReceived = new Map()
-const dialQueue = []
-const dialTiming = { turn: 480, hold: 780, sameTool: 220 }
-
-function dialMotionEnabled() {
-  return dialMotionPreference === null ? !dialMotionQuery.matches : dialMotionPreference === 'on'
-}
-
-function rotateDial(sector, live) {
-  const angle = parseFloat(getComputedStyle(dialFace).getPropertyValue('--dial-angle'))
-  dialRotation?.cancel()
-  dialRotation = null
-  const start = Number.isFinite(angle) ? angle % 360 : dialLockAngle
-  const slotAngle = Math.max(0, sector) * 360 / dialSectors.length
-  const target = dialLockAngle - slotAngle
-  dialFace.style.setProperty('--dial-angle', target + 'deg')
-  dialWheel.style.setProperty('--dial-sector-start', (slotAngle - 29.5) + 'deg')
-  if (!dialMotionEnabled()) return
-  if (sector < 0) {
-    dialRotation = dialFace.animate([
-      { '--dial-angle': start + 'deg' },
-      { '--dial-angle': (start + 360) + 'deg' },
-    ], { duration: 180000, iterations: Infinity })
-  } else if (live) {
-    const travel = ((target - start) % 360 + 540) % 360 - 180
-    const sameTool = Math.abs(travel) < 18
-    const end = start + travel
-    const contact = end + (sameTool ? -3 : Math.sign(travel) * 1.8)
-    dialRotation = dialFace.animate([
-      { '--dial-angle': start + 'deg', easing: 'cubic-bezier(.38,.04,.18,1)' },
-      { '--dial-angle': contact + 'deg', offset: .72 },
-      { '--dial-angle': contact + 'deg', offset: .83, easing: 'ease-out' },
-      { '--dial-angle': end + 'deg' },
-    ], { duration: sameTool ? dialTiming.sameTool : dialTiming.turn })
-  }
-}
-
-function syncDialMotion() {
-  const enabled = dialMotionEnabled()
-  const label = t(enabled ? 'dial.motion.pause' : 'dial.motion.play')
-  dialMotionToggle.textContent = enabled ? 'Ⅱ' : '▶'
-  dialMotionToggle.setAttribute('aria-label', t('dial.motion'))
-  dialMotionToggle.setAttribute('aria-pressed', String(enabled))
-  dialMotionToggle.title = label
-}
-
-function resetDialMotion() {
-  clearTimeout(dialPlaybackTimer)
-  clearTimeout(dialAgeTimer)
-  dialRotation?.cancel()
-  dialRotation = null
-  for (const animation of dialFeedback) animation.cancel()
-  dialRenderKey = ''
-  renderToolDial(buildVisibleMessages())
-}
-
-let dialAgeTimer
-function updateDialAges() {
-  clearTimeout(dialAgeTimer)
-  if (document.hidden || dialPanel.hidden || !dialPanel.getClientRects().length) return
-  const now = performance.now()
-  let nextTick = Infinity
-  for (const { age } of dialLabels) {
-    if (age.hidden) continue
-    const elapsed = now - Number(age.dataset.received)
-    const seconds = Math.floor(elapsed / 1000)
-    age.textContent = seconds < 60 ? '−' + seconds + 's' : '−' + Math.floor(seconds / 60) + 'm'
-    const period = seconds < 60 ? 1000 : 60000
-    nextTick = Math.min(nextTick, period - elapsed % period)
-  }
-  if (Number.isFinite(nextTick)) dialAgeTimer = setTimeout(updateDialAges, Math.ceil(nextTick))
-}
-
-function clearDialPlayback() {
-  clearTimeout(dialPlaybackTimer)
-  dialQueue.length = 0
-  dialReceived.clear()
-  dialPlaybackId = ''
-  dialHoldUntil = 0
-}
-
-dialMotionToggle.addEventListener('click', () => {
-  dialMotionPreference = dialMotionEnabled() ? 'off' : 'on'
-  localStorage.setItem('opencowork-dial-motion', dialMotionPreference)
-  resetDialMotion()
-})
-dialMotionQuery.addEventListener('change', () => {
-  if (dialMotionPreference === null) resetDialMotion()
-})
-
-function dialSectorIndex(name) {
-  const index = dialSectors.findIndex(sector => sector.tools.includes(String(name).toLowerCase()))
-  return index >= 0 ? index : dialSectors.length - 1
-}
-
-function dialToolTarget(call) {
-  const input = structuredBlockValue(call?.input)
-  const value = ['path', 'file', 'pattern', 'query', 'command', 'url', 'action'].map(field => input?.[field])
-    .find(field => typeof field === 'string' && field.trim())
-  return value ? inlineSummaryText(value, 140) : ''
-}
-
-function renderToolDial(messages) {
-  const zh = state.locale === 'zh'
-  dialButton.setAttribute('aria-label', t('dial.title'))
-  dialButton.title = dialPanel.hidden
-    ? (zh ? '展开工具仪表' : 'Show tool instrument')
-    : (zh ? '收起工具仪表' : 'Hide tool instrument')
-  dialButton.setAttribute('aria-expanded', String(!dialPanel.hidden))
-  if (dialPanel.hidden || document.hidden) return
-  syncDialMotion()
-
-  // Read the current turn from the same transcript used by the work log.
-  const results = new Map()
-  const calls = []
-  let turnIndex = -1
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]
-    if (message.role === 'user' && message.blocks?.some(block => block.type === 'text')) {
-      turnIndex = i
-      break
+const instrument = initInstrument({
+  state, t, buildVisibleMessages, openBlockViewer, openFileReference,
+  openChildren: () => featurePanels?.openChildren(),
+  revealStep(message) {
+    const messages = buildVisibleMessages()
+    const index = messages.indexOf(message)
+    if (index < 0) {
+      openBlockViewer({title:state.locale === 'zh' ? '步骤记录' : 'Step record',content:messagePlainText(message)})
+      return
     }
-    const blocks = message.blocks || []
-    for (let j = blocks.length - 1; j >= 0; j--) {
-      const block = blocks[j]
-      if (block.type === 'tool_result') results.set(getValue(block, 'tool_use_id', 'toolUseId'), block)
-      if (block.type === 'tool_use') calls.push(block)
-    }
-  }
-  const phaseOf = (call) => {
-    const result = results.get(call.id)
-    if (result) return getValue(result, 'is_error', 'isError') ? 'error' : 'done'
-    return state.pendingTurn ? 'running' : 'unknown'
-  }
-  const scope = JSON.stringify([state.currentSessionId, turnIndex])
-  if (scope !== dialPlaybackScope) {
-    clearDialPlayback()
-    dialPlaybackScope = scope
-  }
-  const now = performance.now()
-  for (const item of [...calls].reverse()) {
-    if (dialReceived.has(item.id)) continue
-    const live = state.pendingTurn || state.lastEvents.some(event => event.type === 'tool_call' && event.id === item.id)
-    dialReceived.set(item.id, live ? now : null)
-    if (live) dialQueue.push(item.id)
-  }
-  if (!dialMotionEnabled()) {
-    dialQueue.length = 0
-    dialPlaybackId = calls[0]?.id || ''
-  } else if (dialQueue.length && now >= dialHoldUntil) {
-    dialPlaybackId = dialQueue.shift()
-    dialHoldUntil = now + dialTiming.turn + dialTiming.hold
-  }
-  clearTimeout(dialPlaybackTimer)
-  if (dialQueue.length) {
-    dialPlaybackTimer = setTimeout(() => {
-      dialRenderKey = ''
-      renderToolDial(buildVisibleMessages())
-    }, Math.max(0, dialHoldUntil - now))
-  }
-  const call = calls.find(item => item.id === dialPlaybackId) || calls[0]
-  dialPanel.dataset.queued = String(dialQueue.length)
-  dialPanel.dataset.playbackId = call?.id || ''
-  const phaseCounts = { done: 0, running: 0, error: 0, unknown: 0 }
-  for (const item of calls) phaseCounts[phaseOf(item)]++
-  const sector = call ? dialSectorIndex(call.name) : -1
-  const key = call ? JSON.stringify([state.currentSessionId, call.id, call.name]) : ''
-  const phase = call ? phaseOf(call) : 'idle'
-  const visibleCalls = calls.slice(0, 5)
-  const traceCalls = calls.slice(0, 24).reverse()
-  const renderKey = JSON.stringify([state.locale, key, phase, calls.length,
-    traceCalls.map(item => [item.id, phaseOf(item)]), phaseCounts])
-  if (renderKey === dialRenderKey) return
-  dialRenderKey = renderKey
-  const changedCall = key !== dialCallKey
-  const changedResult = phase !== dialPanel.dataset.phase && (phase === 'done' || phase === 'error')
-  const live = Boolean(call && (state.pendingTurn ||
-    state.lastEvents.some(event => event.type === 'tool_call' && event.id === call.id)))
-  if (changedCall || (sector < 0 && !dialRotation)) {
-    rotateDial(sector, live && changedCall)
-    dialCallKey = key
-  }
-  // A fast result may arrive in the same render as its call. Show its result once.
-  if (live && (changedCall || changedResult) && dialMotionEnabled()) {
-    for (const animation of dialFeedback) animation.cancel()
-    const [impactRing, signal] = dialLock.children
-    const impact = phase === 'error' ? 1.65 : phase === 'done' ? 1.18 : .82
-    const signalFrames = phase === 'error'
-      ? [{ translate: '10% 0', opacity: 1 }, { translate: '34% 0' }, { translate: '17% 0', opacity: 0 }]
-      : [{ translate: '0 0', opacity: 1 }, { translate: '660% 0', opacity: 0 }]
-    const delay = dialRotation?.playState === 'running'
-      ? Math.max(0, dialRotation.effect.getComputedTiming().endTime * .72 - (dialRotation.currentTime ?? 0))
-      : 0
-    dialFeedback = [
-      dialWheel.animate([
-        { translate: '0 0' }, { translate: '2px 0', offset: .18 },
-        { translate: '-1px 0', offset: .52 }, { translate: '0 0' },
-      ], { delay, duration: 135, easing: 'ease-out' }),
-      impactRing.animate([
-        { transform: 'scale(.55)', opacity: .9 },
-        { transform: `scale(${impact})`, opacity: .66, offset: .38 },
-        { transform: `scale(${impact + .42})`, opacity: 0 },
-      ], { delay, duration: phase === 'error' ? 420 : 280, easing: 'ease-out' }),
-      signal.animate(signalFrames, { delay, duration: phase === 'error' ? 160 : 240, easing: 'ease-out' }),
-    ]
-  }
-  const sectorCounts = Array(dialSectors.length).fill(0)
-  const playedBySector = dialSectors.map(() => [])
-  const playedIndex = calls.indexOf(call)
-  for (const [position, item] of calls.entries()) {
-    const index = dialSectorIndex(item.name)
-    sectorCounts[index]++
-    if (position >= playedIndex) playedBySector[index].push(item)
-  }
-  dialBreakdown.setAttribute('aria-label', t(call ? 'dial.breakdown' : 'dial.scale'))
-  dialLabels.forEach((slot, i) => {
-    const name = dialSectors[i][state.locale]
-    const count = sectorCounts[i]
-    const breakdownItem = dialBreakdownItems[i]
-    const recent = playedBySector[i]
-    const latest = recent[0]
-    slot.name.textContent = latest?.name || name
-    slot.count.textContent = '×' + recent.length
-    slot.trend.replaceChildren(...recent.slice(0, 12).reverse().map(item => {
-      const bar = document.createElement('i')
-      bar.dataset.phase = phaseOf(item)
-      return bar
-    }))
-    const visibleTargets = recent.slice(0, 4).reverse()
-    slot.targets.start = recent.length - visibleTargets.length + 1
-    slot.targets.replaceChildren(...visibleTargets.map(item => {
-      const entry = document.createElement('li')
-      entry.textContent = dialToolTarget(item) || item.name
-      entry.title = entry.textContent
-      return entry
-    }))
-    const received = dialReceived.get(latest?.id)
-    slot.age.hidden = received == null
-    slot.age.dataset.received = received ?? ''
-    slot.age.title = zh ? '距收到调用的时间' : 'Time since the call arrived'
-    slot.label.dataset.phase = latest ? phaseOf(latest) : 'idle'
-    slot.label.title = latest?.name || name
-    slot.label.classList.toggle('selected', i === sector)
-    breakdownItem.firstElementChild.textContent = name
-    breakdownItem.lastElementChild.textContent = call ? String(count) : (i * 360 / dialSectors.length) + '°'
-    breakdownItem.style.setProperty('--dial-share', (count * 100 / (calls.length || 1)) + '%')
-  })
-  updateDialAges()
-  const status = {
-    idle: zh ? '等待工具调用' : 'Waiting for a tool call',
-    error: zh ? '执行失败' : 'Failed',
-    done: zh ? '已完成' : 'Completed',
-    running: zh ? '等待结果' : 'Awaiting result',
-    unknown: zh ? '未记录结果' : 'No recorded result',
-  }
-  dialPanel.dataset.phase = phase
-  dialPanel.style.setProperty('--dial-ink', dialSectors[sector]?.color || '#63707e')
-  document.querySelector('#dial-count').textContent = String(calls.length).padStart(2, '0')
-  document.querySelector('#dial-done-count').textContent = phaseCounts.done
-  document.querySelector('#dial-pending-count').textContent = phaseCounts.running
-  document.querySelector('#dial-error-count').textContent = phaseCounts.error
-  document.querySelector('#dial-tool-name').textContent = call?.name || (zh ? '待命' : 'Standby')
-  document.querySelector('#dial-status').textContent = status[phase]
-  const target = dialToolTarget(call)
-  const targetLine = document.querySelector('#dial-target')
-  targetLine.textContent = target
-  targetLine.title = targetLine.textContent
-  targetLine.hidden = !targetLine.textContent
-  dialTrace.replaceChildren(...traceCalls.map(item => {
-    const bar = document.createElement('i')
-    bar.style.setProperty('--trace-ink', dialSectors[dialSectorIndex(item.name)].color)
-    bar.dataset.phase = phaseOf(item)
-    return bar
-  }))
-  dialHistory.hidden = !visibleCalls.length
-  dialHistoryList.replaceChildren(...visibleCalls.map(item => {
-    const row = document.createElement('li')
-    row.style.setProperty('--row-ink', dialSectors[dialSectorIndex(item.name)].color)
-    const name = document.createElement('span')
-    name.textContent = item.name
-    name.title = item.name
-    const result = document.createElement('span')
-    result.dataset.phase = phaseOf(item)
-    result.textContent = status[result.dataset.phase]
-    row.append(name, result)
-    return row
-  }))
-}
-dialButton.addEventListener('click', () => {
-  dialPanel.hidden = !dialPanel.hidden
-  localStorage.setItem('opencowork-tool-dial', dialPanel.hidden ? 'closed' : 'open')
-  resetDialMotion()
-})
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    clearTimeout(dialPlaybackTimer)
-    clearTimeout(dialAgeTimer)
-    dialRotation?.pause()
-    for (const animation of dialFeedback) animation.cancel()
-  } else if (!dialPanel.hidden) {
-    if (dialRotation?.playState === 'paused') dialRotation.play()
-    dialRenderKey = ''
-    renderToolDial(buildVisibleMessages())
-  }
+    revealMessage(index, message)
+  },
+  isRecoverableTurnFailure, structuredBlockValue, inlineSummaryText,
 })
 
 function renderMessages() {
   const messages = buildVisibleMessages()
-  renderToolDial(messages)
+  instrument.render(messages)
   const processIndexes = processMessageIndexes(messages)
   const groups = processMessageGroups(messages, processIndexes)
   const groupStarts = new Map(groups.map(group => [group.start, group]))
@@ -4741,7 +4483,7 @@ function renderMessages() {
 
     heading.appendChild(role)
     heading.appendChild(meta)
-    if (isRecoverableTurnFailure(message)) {
+    if (isRecoverableTurnFailure(message) && messageIndex === messages.length - 1) {
       const resumeButton = document.createElement('button')
       resumeButton.type = 'button'
       resumeButton.className = 'message-action-button'
@@ -4749,11 +4491,7 @@ function renderMessages() {
       resumeButton.disabled = state.sending || state.slashExecuting
       resumeButton.addEventListener('click', () => {
         if (state.sending || state.slashExecuting) return
-        els.composerInput.value = t('message.resumePrompt')
-        persistComposerDraft()
-        syncComposerHeight()
-        updateComposerState()
-        els.composerForm.requestSubmit()
+        prepareTask(t('message.resumePrompt'), { submit: true })
       })
       actions.appendChild(resumeButton)
     }
@@ -4799,7 +4537,8 @@ function renderMessages() {
         body.appendChild(reasoning)
         return
       }
-      const content = blockContent(block)
+      const rawContent = blockContent(block)
+      const content = roleValue === 'system' ? providerErrorText(rawContent) : rawContent
       const label = blockLabel(block)
       const isTextBlock = block.type === 'text'
       const markdown = isTextBlock && roleValue === 'assistant'
@@ -4819,6 +4558,7 @@ function renderMessages() {
 
       const blockNode = document.createElement('section')
       blockNode.className = `message-block message-block--${String(block.type || 'block').replace(/[^a-z0-9_-]+/gi, '-')}`
+      if (content !== rawContent) blockNode.title = rawContent
       blockNode.classList.toggle('message-block--process', isProcessBlock)
       blockNode.classList.toggle('is-expanded', isExpanded)
       if (isCodeish) {
@@ -5995,7 +5735,7 @@ function renderAll() {
   renderMessages()
   renderEvents()
   renderPaneState()
-  renderHistoryList()
+  if (state.currentView === 'history') renderHistoryList()
   renderProviderSummary()
   renderProviderProfileEditor()
   renderProviderProfilesList()
@@ -6104,7 +5844,12 @@ function refreshTeamMemorySync() {
 }
 
 async function loadBootstrap({ allowAutoSelect = false } = {}) {
-  state.bootstrap = await request('/api/bootstrap')
+  const bootstrap = await request('/api/bootstrap')
+  const current = state.bootstrap?.sessions || []
+  for (const item of current) {
+    if (state.turns.has(item.id) && !bootstrap.sessions.some(s => s.id === item.id)) bootstrap.sessions.unshift(item)
+  }
+  state.bootstrap = bootstrap
   document.querySelector('#default-project-path').textContent = localStorage.getItem('opencowork-default-workspace-path') || state.bootstrap.cwd || ''
   window.dispatchEvent(new Event('opencowork:bootstrap-loaded'))
   refreshTeamMemorySync()
@@ -6171,30 +5916,150 @@ async function loadBootstrap({ allowAutoSelect = false } = {}) {
   }
 }
 
+// Each stream owns its transcript. Only the selected conversation renders into the chat.
+function selectTurn(turn) {
+  state.liveTurn = turn
+  state.pendingTurn = turn?.pending ?? null
+  state.sending = Boolean(turn)
+  state.stopping = Boolean(turn?.stopping)
+  state.activeTurnId = turn?.started ? turn.id : null
+  state.lastEvents = turn?.events ?? []
+  window.dispatchEvent(new Event('opencowork:composer-state'))
+}
+
+function turnStatus(turn) {
+  if (turn.stopping) return t('composer.stopping')
+  const phase = turn.pending.phase
+  return phase === 'reasoning' ? (state.locale === 'zh' ? '思考中…' : 'Reasoning…')
+    : phase === 'preparing' ? (state.locale === 'zh' ? '准备工具中…' : 'Preparing tool…')
+      : phase === 'tool' ? (state.locale === 'zh' ? '执行工具中…' : 'Running tools…')
+        : t(phase === 'streaming' ? 'composer.streaming' : 'composer.waiting')
+}
+
+function syncFollowup() {
+  const turn = state.liveTurn
+  const zh = state.locale === 'zh'
+  const bar = document.getElementById('composer-followup')
+  const steer = document.getElementById('steer-now')
+  const queue = document.getElementById('queue-next')
+  bar.hidden = !turn
+  els.composerInput.placeholder = turn
+    ? (zh ? '输入补充要求，Enter 补充当前任务…' : 'Type instructions, Enter to steer…') : t('composer.placeholder')
+  document.querySelector('.composer-helper-copy').textContent = turn
+    ? (zh ? 'Enter 补充，Ctrl + Enter 换行' : 'Enter steers, Ctrl + Enter adds a line') : t('composer.shortcut')
+  if (!turn) return
+  steer.textContent = zh ? '补充当前任务' : 'Steer now'
+  queue.textContent = zh ? '排入下一轮' : 'Queue next'
+  steer.disabled = queue.disabled = !turn.started || turn.posting || turn.stopping || !els.composerInput.value.trim()
+  document.getElementById('delivery-status').textContent = turn.posting
+    ? (zh ? '正在提交…' : 'Sending…') : turn.delivery || (zh ? '任务进行中' : 'Working')
+}
+
+async function sendFollowup(action) {
+  const turn = state.liveTurn
+  const text = els.composerInput.value
+  if (!turn?.started || turn.stopping || turn.posting || !text.trim()) return
+  const id = crypto.randomUUID()
+  const zh = state.locale === 'zh'
+  turn.posting = true
+  turn.noticeId = id
+  syncFollowup()
+  try {
+    await request('/api/workflows/' + encodeURIComponent(turn.sessionId), {
+      method:'POST', body:JSON.stringify({ action, id, text }),
+    })
+    if (!turn.delivered.has(id)) {
+      turn.queued.add(id)
+      turn.delivery = action === 'steer' ? (zh ? '已保存，等待送达' : 'Saved, pending delivery')
+        : (zh ? '已排入下一轮' : 'Queued for next turn')
+    }
+    if (state.currentSessionId === turn.sessionId) {
+      if (els.composerInput.value === text) {
+        els.composerInput.value = ''
+        persistComposerDraft()
+        syncComposerHeight()
+      }
+      if (!state.sending && !turn.delivered.has(id)) {
+        setComposerStatus(zh ? '本轮已结束，消息仍在队列，可在「＋」中查看。' : 'Turn ended. Message still queued under +.')
+      }
+      void featurePanels.refreshGoal().catch(() => {})
+      els.composerInput.focus()
+    } else if (localStorage.getItem(draftStorageKey(turn.sessionId)) === text) {
+      clearComposerDraft(turn.sessionId)
+    }
+  } catch (error) {
+    turn.delivery = error.message
+    if (state.currentSessionId === turn.sessionId) setComposerStatus(error.message, true)
+  } finally {
+    turn.posting = false
+    syncFollowup()
+  }
+}
+
+function upsertConversation(id, session, input) {
+  if (!state.bootstrap || !id) return
+  const entries = state.bootstrap.sessions || []
+  const old = entries.find(s => s.id === id)
+  const item = {
+    ...old, id, workspace: state.bootstrap.cwd, updatedAtUnixMs: Date.now(),
+    title: derivedSessionTitle(session) || old?.title || normalizeSessionText(input, 72),
+    preview: derivedSessionPreview(session) || old?.preview,
+    messageCount: session?.messages?.length || 1,
+  }
+  state.bootstrap.sessions = [item, ...entries.filter(s => s.id !== id)]
+}
+
+function announceTurn(turn, failed) {
+  const zh = state.locale === 'zh'
+  const text = failed ? (zh ? '任务中断' : 'Interrupted') : (zh ? '任务完成' : 'Completed')
+  state.unread.set(turn.sessionId, failed ? 'interrupted' : 'unread')
+  const toast = document.getElementById('turn-toast')
+  toast.textContent = text + ' · ' + normalizeSessionText(turn.pending.userInput, 36)
+  toast.hidden = false
+  clearTimeout(toast.hideTimer)
+  toast.hideTimer = setTimeout(() => { toast.hidden = true }, 7500)
+  toast.onclick = () => {
+    toast.hidden = true
+    setView('chat')
+    void loadSession(turn.sessionId)
+  }
+}
+
 async function loadSession(sessionId, rerender = true) {
-  if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
+  if (state.sending && !state.activeTurnId) return setComposerStatus(t('composer.waiting'))
   const descriptor = (state.bootstrap?.sessions || []).find(s => s.id === sessionId)
   if (descriptor?.workspace && workspaceKey(descriptor.workspace) !== workspaceKey(state.bootstrap?.cwd)) return switchWorkspace(descriptor.workspace, sessionId)
   const token = ++state.sessionLoadToken
-  const session = await request(`/api/sessions/${encodeURIComponent(sessionId)}`)
-  if (token !== state.sessionLoadToken || state.sending || state.workspaceSwitching) return
+  const live = state.turns.get(sessionId)
+  if (live?.remote) {
+    try { await background.snapshot(live) }
+    catch (error) {
+      // Completion can race with opening the snapshot. Prefer the final file.
+      const items = await request('/api/background')
+      if (items.some(item => item.id === live.id && !item.finishedAt)) throw error
+      if (state.turns.get(sessionId) === live) state.turns.delete(sessionId)
+      live.session = null
+    }
+  }
+  const session = live?.session || await request('/api/sessions/' + encodeURIComponent(sessionId))
+  if (token !== state.sessionLoadToken || state.workspaceSwitching) return
   persistComposerDraft()
-  if (state.currentSessionId !== sessionId) state.openedMaterialId = null
+  if (state.currentSessionId !== sessionId) {
+    state.openedMaterialId = null
+    state.expandedBlocks.clear()
+    featurePanels?.clear()
+  }
   state.currentSessionId = sessionId
+  state.unread.delete(sessionId)
   state.currentSession = session
-  state.lastEvents = []
+  selectTurn(state.turns.get(sessionId))
   state.forceMessageScroll = true
   closeBlockViewer()
-  state.turnStats = {
-    iterations: null,
-    estimatedPromptTokens: null,
-    compacted: null,
-  }
+  state.turnStats = { iterations:null, estimatedPromptTokens:null, compacted:null }
   restoreComposerDraft(sessionId)
   if (rerender) renderAll()
-  if (state.currentView === 'memory') {
-    await loadMemoryData()
-  }
+  setComposerStatus(state.liveTurn ? turnStatus(state.liveTurn) : t('composer.ready'))
+  if (state.currentView === 'memory') await loadMemoryData()
 }
 
 // ACTIONS
@@ -6203,7 +6068,7 @@ async function submitChat(event) {
   if (state.slashExecuting) return
   if (state.workspaceSwitching) return
   if (document.querySelector('.composer-toolbar [data-busy]')) return
-  if (state.sending) return
+  if (state.sending) return sendFollowup('steer')
 
   let input = els.composerInput.value.trim()
   const previousDraftSessionId = state.currentSessionId
@@ -6227,31 +6092,27 @@ async function submitChat(event) {
   }
   closeSlashMenu()
 
-  state.sending = true
-  state.stopping = false
-  state.activeTurnId = null
-  state.lastEvents = []
+  ++state.sessionLoadToken
   const turnId = crypto.randomUUID()
-  state.pendingTurn = {
-    userInput: input,
-    messages: [],
-    phase: 'waiting',
+  const turn = {
+    id:turnId, startedAt:performance.now(), sessionId:previousDraftSessionId, session:state.currentSession,
+    pending:{ id:turnId, currentTask:turnId, userInput:input, messages:[], phase:'waiting' },
+    events:[], delivered:new Set(), queued:new Set(), outstanding:new Set(), posting:false, stopping:false, started:false,
   }
+  selectTurn(turn)
   els.composerInput.value = ''
   clearComposerDraft(previousDraftSessionId)
   syncComposerHeight()
   state.forceMessageScroll = true
   renderConversationSurface()
   setComposerStatus(t('composer.waiting'))
-
+  let result, failure, timer
   try {
     const stream = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...workspaceHeaders },
       body: JSON.stringify({
-        turnId,
-        sessionId: state.currentSessionId,
-        input,
+        background:true, turnId, sessionId:previousDraftSessionId, input,
         openedMaterialId: openedMaterialId || undefined,
         references: featurePanels?.references() || [],
         ...conversationOptions(),
@@ -6259,94 +6120,140 @@ async function submitChat(event) {
         model: state.bootstrap?.provider?.model || undefined,
       }),
     })
-    let renderScheduled = false
-    const response = await readChatStream(stream, (message) => {
+    result = await readChatStream(stream, (message) => {
       if (message.type === 'started') {
+        // A budget continuation can start a new worker for a background task.
+        if (turn.started) return
+        turn.started = true
+        turn.sessionId = message.session_id
+        state.turns.set(turn.sessionId, turn)
+        background.changed(turn.id)
         if (state.openedMaterialId === openedMaterialId) state.openedMaterialId = null
-        state.activeTurnId = message.turn_id
-        if (!state.currentSessionId && turnOptions.has('draft')) {
-          turnOptions.set(message.session_id, turnOptions.get('draft'))
+        if (!previousDraftSessionId && turnOptions.has('draft')) {
+          turnOptions.set(turn.sessionId, turnOptions.get('draft'))
           turnOptions.delete('draft')
         }
-        state.currentSessionId = message.session_id
+        state.currentSessionId = turn.sessionId
+        state.activeTurnId = message.turn_id
+        featurePanels?.clear()
+        upsertConversation(turn.sessionId, turn.session, input)
+        renderSidebarSessions()
         updateComposerState()
-      } else if (message.type === 'event' && state.pendingTurn) {
-        if (message.event.type === 'context_compacted') {
-          state.currentSession = message.event.session
-          state.pendingTurn.messages = []
-          state.pendingTurn.userAlreadySaved = true
-          setComposerStatus(state.locale === 'zh' ? `上下文已整理：${message.event.before_tokens} → ${message.event.after_tokens} tokens` : `Context compacted: ${message.event.before_tokens} → ${message.event.after_tokens} tokens`)
-        }
-        if (message.event.type === 'assistant_reasoning_delta') state.pendingTurn.phase = 'reasoning'
-        if (message.event.type === 'assistant_text_delta') state.pendingTurn.phase = 'streaming'
-        if (message.event.type === 'tool_call') state.pendingTurn.phase = 'tool'
-        if (message.event.type === 'tool_call_delta') state.pendingTurn.phase = 'preparing'
-        state.lastEvents.push(message.event)
-        appendChatEvent(state.pendingTurn.messages, message.event)
-        if (!renderScheduled) {
-          renderScheduled = true
-          setTimeout(() => {
-            renderScheduled = false
-            if (!renderStreamingTail()) renderConversationSurface()
-          }, 50)
-        }
-        if (!state.stopping) {
-          const phase = state.pendingTurn.phase
-          setComposerStatus(phase === 'reasoning' ? (state.locale === 'zh' ? '思考中…' : 'Reasoning…')
-            : phase === 'preparing' ? (state.locale === 'zh' ? '准备工具中…' : 'Preparing tool…')
-            : phase === 'tool' ? (state.locale === 'zh' ? '执行工具中…' : 'Running tools…')
-              : t(phase === 'streaming' ? 'composer.streaming' : 'composer.waiting'))
+        featurePanels?.refresh()
+        return
+      }
+      if (message.type !== 'event') return
+      const e = message.event, pending = turn.pending
+      if (e.type === 'tool_call') turn.outstanding.add(e.id)
+      if (e.type === 'tool_result') turn.outstanding.delete(e.tool_use_id)
+      const selected = state.liveTurn === turn
+      if (e.type === 'request_metrics') {
+        turn.metrics ??= new Map()
+        turn.metrics.set(e.metrics.id,e.metrics)
+        if (selected) instrument.telemetry()
+      }
+      if (e.type === 'context_compacted') {
+        turn.session = e.session
+        pending.messages = []
+        pending.userAlreadySaved = true
+        if (selected) {
+          state.currentSession = turn.session
+          setComposerStatus((state.locale === 'zh' ? '上下文已整理 ' : 'Context compacted ') + e.before_tokens + ' → ' + e.after_tokens + ' tokens')
         }
       }
+      if (e.type === 'user_message') {
+        if (e.task_id && pending.currentTask !== e.task_id) turn.startedAt = performance.now()
+        pending.currentTask = e.task_id || pending.currentTask
+        turn.outstanding.clear()
+        turn.delivered.add(e.id)
+        turn.queued.delete(e.id)
+        if (e.id === turn.noticeId) turn.delivery = state.locale === 'zh' ? '已交给智能体' : 'Delivered'
+        if (selected) {
+          syncFollowup()
+          void featurePanels?.refreshGoal().catch(() => {})
+        }
+      }
+      const phase = { assistant_reasoning_delta:'reasoning', assistant_text_delta:'streaming',
+        tool_call:'tool', tool_call_delta:'preparing', tool_result:turn.outstanding.size ? 'tool' : 'waiting', user_message:'waiting' }[e.type]
+      if (phase && phase !== pending.phase) {
+        pending.phase = phase
+        if (selected && !turn.stopping) setComposerStatus(turnStatus(turn))
+      }
+      turn.events.push(e)
+      appendChatEvent(pending.messages, e.type === 'user_message' ? {...e,task_id:pending.currentTask} : e)
+      if (selected && (e.type === 'user_message' || phase && turn.dialPhase !== phase)) {
+        turn.dialPhase = phase
+        instrument.render(buildVisibleMessages())
+      }
+      if (!selected || timer) return
+      timer = setTimeout(() => {
+        timer = null
+        if (state.liveTurn === turn && !renderStreamingTail()) renderConversationSurface()
+      }, 50)
     })
-
-    state.lastEvents = response.events || []
-    state.turnStats = {
-      iterations: response.iterations ?? null,
-      estimatedPromptTokens: response.estimatedPromptTokens ?? null,
-      compacted: response.compacted ?? null,
-    }
-    state.currentSessionId = response.sessionId
-    state.currentSession = response.session
-    state.pendingTurn = null
-    renderConversationSurface()
-
-    await loadBootstrap({ allowAutoSelect: false }).catch(() => {})
-    setView('chat')
-    setComposerStatus(response.status === 'cancelled' ? t('composer.stopped') : response.error || t('composer.done', {
-      iterations: response.iterations,
-      tokens: response.estimatedPromptTokens,
-    }), response.status === 'failed')
+    turn.session = result.session
+    turn.events = result.events || turn.events
   } catch (error) {
-    if (state.pendingTurn) {
-      if (state.activeTurnId) {
-        state.currentSession = { ...state.currentSession, messages: buildVisibleMessages() }
-      } else {
-        els.composerInput.value = state.pendingTurn.userInput
-        persistComposerDraft()
-        syncComposerHeight()
-      }
+    // A failed subscriber connection does not imply a failed task.
+    if (turn.started) result = await background.recoverStream(turn).catch(() => null)
+    if (result?.session) turn.session = result.session
+    if (result?.remote && state.liveTurn === turn) setComposerStatus(turnStatus(turn))
+    if (!result) failure = error.message || t('composer.sendFailed')
+    if (turn.started && !result) {
+      // A broken transport may not send the host's completion record.
+      const messages = [...(turn.session?.messages || [])]
+      if (!turn.pending.userAlreadySaved) messages.push({ role:'user', task_id:turnId, blocks:[{type:'text',text:input}] })
+      messages.push(...turn.pending.messages, { role:'system', blocks:[{type:'text',text:'The preceding turn did not complete: ' + failure}] })
+      turn.session = {...turn.session,messages}
+    } else if (!turn.started && state.liveTurn === turn) {
+      els.composerInput.value = input
+      persistComposerDraft()
+      syncComposerHeight()
     }
-    state.pendingTurn = null
-    renderConversationSurface()
-    setComposerStatus(error.message || t('composer.sendFailed'), true)
   } finally {
-    state.sending = false
-    state.activeTurnId = null
-    state.stopping = false
-    updateComposerState()
+    clearTimeout(timer)
+    if (turn.remote) return
+    if (turn.started) {
+      state.turns.delete(turn.sessionId)
+      background.changed(turn.id)
+      upsertConversation(turn.sessionId, turn.session, input)
+    }
+    const failed = Boolean(failure || result?.status === 'failed')
+    if (state.liveTurn === turn) {
+      state.currentSession = turn.session
+      selectTurn(null)
+      state.lastEvents = turn.events
+      state.turnStats = { iterations:result?.iterations ?? null, estimatedPromptTokens:result?.estimatedPromptTokens ?? null, compacted:result?.compacted ?? null }
+      renderConversationSurface()
+      setComposerStatus(failure || (result.status === 'cancelled' ? t('composer.stopped') : result.error || t('composer.done', {
+        iterations: result.iterations, tokens: result.estimatedPromptTokens,
+      })), failed)
+      if (turn.queued.size && !failed) {
+        setComposerStatus(state.locale === 'zh' ? '本轮已结束，仍有消息在队列中，可在「＋」中查看。' : 'Turn ended. Messages still queued under +.')
+      }
+    } else {
+      window.dispatchEvent(new Event('opencowork:composer-state'))
+    }
+    if (turn.started && (state.currentSessionId !== turn.sessionId || state.currentView !== 'chat' || document.hidden)) {
+      announceTurn(turn, failed || result?.status === 'cancelled')
+    }
+    renderSidebarSessions()
+    if (state.currentView === 'history') renderHistoryList()
   }
 }
 
 async function stopChat() {
-  if (!state.activeTurnId || state.stopping) return
-  state.stopping = true
+  const turn = state.liveTurn
+  if (!turn?.started || turn.stopping) return
+  turn.stopping = state.stopping = true
   els.turnWait.hidden = true
   updateComposerState()
   setComposerStatus(t('composer.stopping'))
   try {
-    await request(`/api/chat/${encodeURIComponent(state.activeTurnId)}/cancel`, { method: 'POST' })
+    await request('/api/chat/' + encodeURIComponent(turn.id) + '/cancel', { method:'POST' })
   } catch (error) {
+    turn.stopping = false
+    if (state.liveTurn !== turn) return
     state.stopping = false
     renderMessages()
     updateComposerState()
@@ -6355,7 +6262,9 @@ async function stopChat() {
 }
 
 function startNewSession() {
-  if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
+  if (state.sending && !state.activeTurnId) return setComposerStatus(t('composer.waiting'))
+  selectTurn(null)
+  featurePanels?.clear()
   ++state.sessionLoadToken
   persistComposerDraft()
   setView('chat')
@@ -6844,7 +6753,7 @@ async function executeSlashItem(item) {
 }
 
 async function deleteSession(sessionId) {
-  if (state.sending) return setComposerStatus(t('composer.stopFirst'), true)
+  if (state.turns.has(sessionId) || state.sending) return setComposerStatus(t('composer.stopFirst'), true)
   const confirmed = window.confirm(t('confirm.deleteSession', { id: sessionId }))
   if (!confirmed) return
 
@@ -6855,6 +6764,8 @@ async function deleteSession(sessionId) {
     if (state.bootstrap) {
       state.bootstrap.sessions = sessions
     }
+    state.unread.delete(sessionId)
+    if (state.pinned.delete(sessionId)) saveKeys('pinned', state.pinned)
     if (state.currentSessionId === sessionId) {
       state.openedMaterialId = null
       state.currentSessionId = null
@@ -7378,9 +7289,13 @@ els.examplePills.forEach((button) => {
 els.expandAllButton.addEventListener('click', toggleExpandAll)
 els.composerForm.addEventListener('submit', submitChat)
 els.stopButton.addEventListener('click', stopChat)
-window.addEventListener('beforeunload', () => {
-  if (state.activeTurnId) navigator.sendBeacon(`/api/chat/${encodeURIComponent(state.activeTurnId)}/cancel`)
+window.addEventListener('pagehide', () => {
+  persistComposerDraft()
+  if (state.currentSessionId && state.sending) sessionStorage.setItem('cowork-live-session', state.currentSessionId)
+  else sessionStorage.removeItem('cowork-live-session')
 })
+document.getElementById('steer-now').onclick = () => sendFollowup('steer')
+document.getElementById('queue-next').onclick = () => sendFollowup('queue')
 els.composerInput.addEventListener('input', () => {
   persistComposerDraft()
   syncComposerHeight()
@@ -7651,8 +7566,35 @@ setDrawerMode('provider')
 renderSkillEditor()
 renderMcpEditor()
 
+const background = initBackground({
+  state, request, workspaceName, workspaceKey, renderSidebarSessions, announceTurn,
+  open: async item => {
+    if (workspaceKey(item.workspace) !== workspaceKey(state.bootstrap.cwd)) return switchWorkspace(item.workspace,item.sessionId)
+    setView('chat')
+    await loadSession(item.sessionId)
+  },
+  renderRemote(turn) {
+    if (state.liveTurn !== turn) return
+    state.currentSession = turn.session
+    state.stopping = turn.stopping
+    renderConversationSurface()
+    setComposerStatus(turnStatus(turn))
+  },
+  async finished(turn, item) {
+    if (state.liveTurn === turn) {
+      selectTurn(null)
+      await loadSession(turn.sessionId)
+    }
+    if (state.currentSessionId !== turn.sessionId || document.hidden || state.currentView !== 'chat') {
+      announceTurn(turn, item?.status !== 'completed')
+    }
+  },
+})
 loadBootstrap({ allowAutoSelect: false }).then(async () => {
-  const session = new URL(location.href).searchParams.get('session')
+  await background.start()
+  const remembered = sessionStorage.getItem('cowork-live-session')
+  const session = performance.getEntriesByType('navigation')[0]?.type === 'reload' && state.turns.has(remembered)
+    ? remembered : new URL(location.href).searchParams.get('session')
   if (session) { await loadSession(session); const params = new URL(location.href).searchParams; if (params.has('message')) showSearchMatch({ messageIndex: Number(params.get('message')), archived: params.get('archived') === 'true', query: params.get('query') || '' }) }
   state.workspaceEntries = await request('/api/workspaces'); renderSidebarSessions()
 }).catch((error) => {
@@ -7984,6 +7926,9 @@ function showSearchMatch(match) {
   if (match.archived) { openBlockViewer({ title: state.locale === 'zh' ? '匹配的归档消息' : 'Matching archived message', content: (message.blocks || []).map(blockContent).join('\n\n') }); return }
   const visibleIndex = buildVisibleMessages().indexOf(message)
   if (visibleIndex < 0) { openBlockViewer({ title: t('message.inspectBlock'), content: messagePlainText(message) }); return }
+  revealMessage(visibleIndex, message)
+}
+function revealMessage(visibleIndex, message) {
   for (let i = 0; i < (message.blocks || []).length; i++) state.expandedBlocks.add(`${visibleIndex}:${i}`)
   state.forceMessageScroll = false; renderMessages()
   requestAnimationFrame(() => {
@@ -7995,7 +7940,6 @@ function showSearchMatch(match) {
   })
 }
 async function openHistoryMatch(match) {
-  if (state.sending) throw new Error(t('composer.stopFirst'))
   const path = match.workspace
   if (path && workspaceKey(path) !== workspaceKey(state.bootstrap?.cwd)) return switchWorkspace(path, match.sessionId, match)
   try { setView('chat'); await loadSession(match.sessionId); if (state.currentSessionId === match.sessionId) showSearchMatch(match) }

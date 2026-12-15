@@ -1,6 +1,7 @@
 mod acp;
 mod background_memory;
 mod chat;
+mod background;
 mod dreaming;
 mod history_search;
 mod learning;
@@ -12,6 +13,7 @@ mod provider_diagnostics;
 mod review;
 mod schedules;
 mod session_actions;
+mod session_index;
 mod settings_transfer;
 mod setup;
 mod subagents;
@@ -62,6 +64,8 @@ struct ShellState {
     config_home: PathBuf,
     acp: AcpCoordinator,
     turns: chat::TurnRegistry,
+    background: background::History,
+    session_index: session_index::Index,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,7 +260,7 @@ struct ProviderProfileRecord {
     model_capabilities: opencowork_api::ModelCapabilities,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionListItem {
     id: String,
@@ -303,6 +307,8 @@ struct McpServerView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatRequest {
+    #[serde(default)]
+    background: bool,
     #[serde(default)]
     turn_id: Option<String>,
     session_id: Option<String>,
@@ -524,9 +530,14 @@ async fn main() -> anyhow::Result<()> {
         config_home,
         acp,
         turns: Default::default(),
+        background: Default::default(),
+        session_index: Default::default(),
     };
 
     let scheduler_state = state.clone();
+    let host_id = uuid::Uuid::new_v4().simple().to_string();
+    let observer = state.turns.clone();
+    let host = host_id.clone();
     opencowork_runtime::process_sessions::start_service(state.config_home.clone());
     subagents::start(state.clone());
     let manager = workspace_manager::WorkspaceManager::new(state)
@@ -535,6 +546,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(index))
         .route("/app.css", get(app_css))
         .route("/app.js", get(app_js))
+        .route("/instrument.mjs", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/instrument.mjs"))
+        }))
         .route(
             "/memory-library.mjs",
             get(|| async {
@@ -770,6 +784,15 @@ async fn main() -> anyhow::Result<()> {
             "/api/worktrees",
             get(worktrees::list).post(worktrees::create),
         )
+        .route("/api/desktop-session", get(move || async move {
+            let running = observer.lock().map(|turns| turns.len()).unwrap_or(1);
+            Json(serde_json::json!({"id":host,"running":running}))
+        }))
+        .route("/api/background", get(background::list))
+        .route("/api/background/:id", get(background::snapshot))
+        .route("/background.mjs", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/background.mjs"))
+        }))
         .route("/api/chat", post(chat::stream_turn))
         .route("/api/chat/:id/cancel", post(chat::cancel_turn))
         .route("/api/memory", get(get_memory_overview))
@@ -824,9 +847,12 @@ async fn main() -> anyhow::Result<()> {
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let turns = scheduler_state.turns.clone();
     schedules::start(scheduler_state);
     println!("OpenCowork shell listening at http://{addr}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(background::shutdown_when_idle(turns, port, host_id))
+        .await?;
     Ok(())
 }
 
@@ -1497,7 +1523,9 @@ async fn reset_provider(
 async fn list_sessions(
     State(state): State<ShellState>,
 ) -> Result<Json<Vec<SessionListItem>>, ApiError> {
-    Ok(Json(session_items(&state)?))
+    tokio::task::spawn_blocking(move || session_items(&state).map(Json))
+        .await
+        .map_err(internal_error)?
 }
 
 async fn get_session(
@@ -1551,6 +1579,7 @@ async fn delete_session(
         )));
     }
     fs::remove_file(path).map_err(internal_error)?;
+    state.background.lock().map_err(internal_error)?.retain(|item| item.session_id != session_id);
     let _ = fs::remove_file(
         state
             .config_home
@@ -1700,7 +1729,8 @@ fn run_chat_blocking(
     if payload.provider_profile_id.is_none() {
         apply_shell_api_key_override(cwd)?;
     }
-    let mut app = AppRuntime::load(cwd).map_err(|error| error.to_string())?;
+    let mut app = AppRuntime::load(cwd).map_err(|error| error.to_string())?
+        .with_task_id(payload.turn_id.clone());
     if let Some(mode) = payload.permission_mode.as_deref() {
         let mode = normalize_permission_mode_label(mode).map_err(|error| error.message)?;
         app = app.with_permission_mode(match mode {
@@ -2224,22 +2254,7 @@ fn write_provider_profiles(
 }
 
 fn session_items(state: &ShellState) -> Result<Vec<SessionListItem>, ApiError> {
-    let store = SessionStore::new(state.config_home.join("sessions"));
-    store
-        .map_sessions(|descriptor, session| {
-            let title = derive_session_title(&session, &descriptor.id);
-            let preview = derive_session_preview(&session)
-                .filter(|value| !value.eq_ignore_ascii_case(&title));
-            SessionListItem {
-                id: descriptor.id,
-                workspace: session.workspace.clone(),
-                title,
-                preview,
-                message_count: descriptor.message_count,
-                updated_at_unix_ms: descriptor.updated_at_unix_ms,
-            }
-        })
-        .map_err(internal_error)
+    session_index::list(&state.config_home, &state.session_index).map_err(internal_error)
 }
 
 fn build_memory_overview(

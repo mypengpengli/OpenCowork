@@ -14,6 +14,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 mod updater;
+mod background;
 use updater::{UpdateEvent, Updater};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,13 +58,8 @@ fn log_directory() -> PathBuf {
 fn run() -> anyhow::Result<()> {
     wry::webview_version().context("WebView2 Runtime is missing or unavailable. Install the Evergreen Runtime before launching OpenCowork.")?;
     let cwd = env::current_dir().context("failed to resolve current directory")?;
-    let port = reserve_local_port()?;
-    let shell_url = format!("http://127.0.0.1:{port}/");
-    let mut shell_child = spawn_shell_process(&cwd, port)?;
-    if let Err(error) = wait_for_shell(&shell_url, &mut shell_child) {
-        let _ = terminate_shell_process(&mut shell_child);
-        return Err(error);
-    }
+    let mut host = background::Host::connect(&cwd)?;
+    let shell_url = host.url();
 
     let event_loop = EventLoopBuilder::<UpdateEvent>::with_user_event().build();
     let update_proxy = event_loop.create_proxy();
@@ -113,8 +109,9 @@ fn run() -> anyhow::Result<()> {
                     if let Err(error) = updater.set_auto(*enabled) { updater.error(error); }
                     if *enabled { updater.check(); }
                 },
+                UpdateEvent::Install if !host.idle() => updater.error(anyhow::anyhow!("请先结束后台任务再安装更新。")),
                 UpdateEvent::Install => match updater.install() {
-                    Ok(true) => { let _ = terminate_shell_process(&mut shell_child); *control_flow = ControlFlow::Exit; },
+                    Ok(true) => { host.release(); *control_flow = ControlFlow::Exit; },
                     Ok(false) => {},
                     Err(error) => updater.error(error),
                 },
@@ -129,8 +126,11 @@ fn run() -> anyhow::Result<()> {
             ..
         } = event
         {
-            let _ = terminate_shell_process(&mut shell_child);
-            *control_flow = ControlFlow::Exit;
+            if host.close() {
+                *control_flow = ControlFlow::Exit;
+            } else {
+                let _ = webview.evaluate_script("document.getElementById('background-button')?.click()");
+            }
         }
     });
 }
@@ -145,7 +145,7 @@ fn reserve_local_port() -> anyhow::Result<u16> {
     Ok(port)
 }
 
-fn spawn_shell_process(cwd: &Path, port: u16) -> anyhow::Result<Child> {
+fn spawn_shell_process(cwd: &Path, port: u16, park_dir: &Path) -> anyhow::Result<Child> {
     let shell_exe = locate_shell_executable()?;
     let mut command = Command::new(shell_exe);
     #[cfg(windows)]
@@ -156,6 +156,7 @@ fn spawn_shell_process(cwd: &Path, port: u16) -> anyhow::Result<Child> {
     command
         .current_dir(cwd)
         .env("OPENCOWORK_SHELL_PORT", port.to_string())
+        .env("OPENCOWORK_DESKTOP_PARK_DIR", park_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(std::fs::File::create(

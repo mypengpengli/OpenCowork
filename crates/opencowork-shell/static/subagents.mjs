@@ -4,6 +4,7 @@ export function initSubagents({ ui, request, state, tools }) {
   const panel = document.createElement('details')
   panel.className = 'feature-disclosure'
   const summary = el('summary', tr('子智能体任务', 'Subagent tasks'))
+  const feedback = el('p', '')
   const list = el('div', '', 'feature-file-list')
   const createForm=el('div','','settings-card')
   const name=document.createElement('input');name.placeholder=tr('任务名称（英文、数字、短横线）','Task name (letters, numbers, dashes)');name.maxLength=32;name.id='subagent-task-name'
@@ -17,7 +18,7 @@ export function initSubagents({ ui, request, state, tools }) {
   }))
   const processes=el('div','','feature-file-list')
   const labels = { queued: ['排队', 'Queued'], running: ['运行', 'Running'], waiting: ['等待子任务', 'Waiting'], ready: ['等待执行额度', 'Waiting for capacity'], completed: ['完成', 'Completed'], failed: ['失败', 'Failed'], interrupted: ['中断', 'Interrupted'], cancelled: ['已取消', 'Cancelled'] }
-  panel.append(summary, button(tr('刷新', 'Refresh'), refresh), createForm,list,el('h3',tr('后台进程与终端','Background processes and terminals')),processes)
+  panel.append(summary, button(tr('刷新', 'Refresh'), refresh), feedback,createForm,list,el('h3',tr('后台进程与终端','Background processes and terminals')),processes)
   tools.append(panel)
   let inFlight = false
   let localized = state.locale
@@ -57,13 +58,29 @@ export function initSubagents({ ui, request, state, tools }) {
   async function refresh() {
     if (inFlight) return
     inFlight = true
+    feedback.hidden = true
     try {
       const [data,records]=await Promise.all([request('/api/subagents'),request('/api/process-sessions')]);render(data)
       processes.replaceChildren(...records.map(record=>{const item=document.createElement('details');item.append(el('summary',`${record.id} · ${record.pty?'PTY':'pipe'} · ${record.status}`),el('pre',record.command));const output=el('pre','','feature-file-preview');item.append(output,button(tr('读取日志','Read output'),async()=>{const data=await request(`/api/process-sessions/${encodeURIComponent(record.id)}`);output.textContent=data.output}));if(['queued','running'].includes(record.status))item.append(button(tr('取消进程','Cancel process'),async()=>{await request(`/api/process-sessions/${encodeURIComponent(record.id)}/cancel`,{method:'POST'});await refresh()}));return item}))
-    } catch (error) { feedback.textContent = error.message } finally { inFlight = false }
+    } catch (error) { feedback.hidden = false; feedback.textContent = error.message } finally { inFlight = false }
   }
   panel.addEventListener('toggle', () => { if (panel.open) void refresh() })
+  let statusPending = false
+  async function refreshStatus() {
+    const turnId = state.childWatch
+    if (statusPending || !turnId || state.currentView !== 'chat' || document.getElementById('tool-dial').hidden) return
+    statusPending = true
+    try {
+      const {tasks} = await request('/api/subagents?turn=' + encodeURIComponent(turnId))
+      if (state.childWatch === turnId && (state.childStatus?.turnId !== turnId || JSON.stringify(tasks) !== JSON.stringify(state.childStatus.tasks))) {
+        state.childStatus = { turnId, tasks }
+        window.dispatchEvent(new Event('opencowork:child-status'))
+      }
+    } catch { if (state.childWatch === turnId) state.childWatch = null }
+    finally { statusPending = false }
+  }
   const timer = setInterval(() => {
+    if (!document.hidden) void refreshStatus()
     if (!document.hidden && panel.open) void refresh()
     if (localized !== state.locale) { localized = state.locale; bind(summary, tr('子智能体任务', 'Subagent tasks')); void refresh() }
   }, 1500)

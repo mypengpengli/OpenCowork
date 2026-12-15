@@ -77,14 +77,19 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   async function refresh() {
     const id = state.currentSessionId
     if (currentId !== id) { currentId = id; references = []; renderReferences(); taskBody.replaceChildren(); diagBody.replaceChildren(); taskSummary.textContent = tr('任务步骤', 'Task steps'); hasPendingSteps = false; taskStatus.textContent = ''; updateControls() }
-    const previousSelection = sessions.value
-    sessions.replaceChildren(...(state.bootstrap?.sessions || []).filter(s => s.id !== id).map(s => { const option = el('option', s.title); option.value = s.id; return option }))
-    if ([...sessions.options].some(o => o.value === previousSelection)) sessions.value = previousSelection
+    if (sessions.__source !== state.bootstrap?.sessions || sessions.__id !== id) {
+      sessions.__source = state.bootstrap?.sessions
+      sessions.__id = id
+      const previousSelection = sessions.value
+      sessions.replaceChildren(...(state.bootstrap?.sessions || []).filter(s => s.id !== id).map(s => { const option = el('option', s.title); option.value = s.id; return option }))
+      if ([...sessions.options].some(o => o.value === previousSelection)) sessions.value = previousSelection
+    }
     updateControls()
     if (!id) return
     const token = ++contextToken
-    const [plan, context] = await Promise.all([request(`/api/task-plan/${encodeURIComponent(id)}`), request(`/api/context-diagnostics/${encodeURIComponent(id)}`)])
+    const [plan, context] = await Promise.all([request(`/api/task-plan/${encodeURIComponent(id)}`), diagnostics.open ? request(`/api/context-diagnostics/${encodeURIComponent(id)}`) : null])
     if (token !== contextToken || id !== state.currentSessionId) return
+    window.dispatchEvent(new CustomEvent('opencowork:plan', { detail: { id, plan } }))
     taskBody.replaceChildren()
     const steps = plan?.steps || []; const completed = steps.filter(s => s.status === 'completed').length
     hasPendingSteps = steps.some(s => s.status !== 'completed')
@@ -99,6 +104,7 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
       if (step.evidence) row.append(el('p', `${tr('验证结果：','Evidence: ')}${step.evidence}`))
       taskBody.append(row)
     }
+    if (!diagnostics.open) return
     diagBody.replaceChildren()
     if (context) {
       for(const metric of (context.requests||[]).slice(-6))diagBody.append(el('p',tr(`请求 ${metric.status} · 首事件 ${metric.firstEventMs??'—'}ms · 首正文 ${metric.firstTextMs??'—'}ms · 总计 ${metric.elapsedMs}ms`,`Request ${metric.status} · first event ${metric.firstEventMs??'—'}ms · first text ${metric.firstTextMs??'—'}ms · total ${metric.elapsedMs}ms`)))
@@ -109,6 +115,7 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
     } else diagBody.append(el('p', tr('完成一轮对话后显示实际选用的上下文来源。', 'Sources selected for the turn appear after a reply completes.')))
   }
   function scheduleRefresh() { if (refreshTimer) return; refreshTimer = setTimeout(() => { refreshTimer = null; refresh().catch(e => status(e.message, true)) }, 150) }
+  diagnostics.addEventListener('toggle', () => { if (diagnostics.open) scheduleRefresh() })
   const polling = setInterval(() => { if (!document.hidden && state.sending) scheduleRefresh() }, 2000)
   window.addEventListener('pagehide', () => clearInterval(polling))
   const workflows = initWorkflows({ state, request, composer, status, prepareTask, openSession })
@@ -140,7 +147,16 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
     [tr('上下文与经验', 'Context and knowledge'), [[tr('本次上下文来源与用量'), diagnostics], [tr('历史全文搜索'), historySearch], [tr('记忆来源与冲突'), memories], [tr('可复用技能候选'), learning]]],
   ]) {
     menu.append(el('small', title, 'composer-menu-heading'))
-    for (const [label, item, focus] of entries) menu.append(button(label, () => openPanel(item, focus)))
+    for (const [label, item, focus] of entries) {
+      if (item === task) {
+        menu.append(button(tr('后台任务', 'Background tasks'), () => {
+          closeMenu()
+          add.focus()
+          document.getElementById('background-button').click()
+        }))
+      }
+      menu.append(button(label, () => openPanel(item, focus)))
+    }
   }
   menu.append(button(tr('定时任务与结果收件箱'), () => { closeMenu(); setView('schedules') }))
   add.addEventListener('click', () => {
@@ -170,5 +186,5 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   }
   tools.addEventListener('ui:action-done', updateControls); sessions.addEventListener('change', updateControls)
   updateControls()
-  return { requestExtras: workflows.requestExtras, updateControls, localize: () => { ui.localize(document); workflows.localize(); if (!panel.hidden) panelTitle.textContent = panelBody.querySelector('summary')?.textContent || ''; scheduleRefresh() }, references: () => [...references], refresh: scheduleRefresh, clear: () => {references=[];renderReferences()} }
+  return { openChildren: () => openPanel(childTasks), refreshGoal: workflows.refreshGoal, requestExtras: workflows.requestExtras, updateControls, localize: () => { ui.localize(document); workflows.localize(); if (!panel.hidden) panelTitle.textContent = panelBody.querySelector('summary')?.textContent || ''; scheduleRefresh() }, references: () => [...references], refresh: scheduleRefresh, clear: () => {references=[];renderReferences()} }
 }
