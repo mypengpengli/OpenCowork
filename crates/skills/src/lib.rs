@@ -67,6 +67,11 @@ struct ParsedSkillFrontmatter {
 
 impl SkillCatalog {
     #[must_use]
+    pub fn retain(mut self, enabled: impl Fn(&SkillSummary) -> bool) -> Self {
+        self.skills.retain(enabled);
+        self
+    }
+    #[must_use]
     pub fn discover(roots: &[PathBuf]) -> Self {
         let mut skills = Vec::new();
         for root in roots {

@@ -124,12 +124,12 @@ pub(super) async fn change(
     Ok(Json(result))
 }
 
-pub(super) fn next_message(home: &Path, id: &str) -> Option<(String, String)> {
+pub(super) fn next_message(home: &Path, id: &str) -> Option<(String, String, bool)> {
     read(&path(home, "turn-control", id))
         .as_array()?
         .iter()
         .find(|v| v["status"] == "pending")
-        .and_then(|v| Some((v["id"].as_str()?.into(), v["text"].as_str()?.into())))
+        .and_then(|v| Some((v["id"].as_str()?.into(), v["text"].as_str()?.into(), v["mode"] == "queue")))
 }
 
 /// Only observed successful tool results can support goal completion. A separate
@@ -470,28 +470,49 @@ pub(super) async fn save_settings(
     if !saved.is_object() {
         saved = serde_json::json!({});
     }
-    let limits = TurnLimits::from_settings(&v);
-    saved["execution"] = serde_json::to_value(limits).map_err(internal_error)?;
-    saved["execution"]["maxOutputTokens"] = v["execution"]["maxOutputTokens"]
-        .as_u64()
-        .unwrap_or(8192)
-        .clamp(128, 131072)
-        .into();
-    for key in ["backgroundModel", "reasoningEffort"] {
-        if let Some(value) = v["execution"][key].as_str() {
-            if value.len() > 200 {
-                return Err(ApiError::bad_request("Setting is too long"));
+    let config = load_config(&state)?;
+    if let Some(patch) = v["execution"].as_object() {
+        let mut execution = config.merged()["execution"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in patch {
+            execution.insert(key.clone(), value.clone());
+        }
+        let merged = serde_json::json!({"execution":execution});
+        saved["execution"] =
+            serde_json::to_value(TurnLimits::from_settings(&merged)).map_err(internal_error)?;
+        saved["execution"]["maxOutputTokens"] = merged["execution"]["maxOutputTokens"]
+            .as_u64()
+            .unwrap_or(8192)
+            .clamp(128, 131072)
+            .into();
+        for key in ["backgroundModel", "reasoningEffort"] {
+            if let Some(value) = merged["execution"][key].as_str() {
+                if value.len() > 200 {
+                    return Err(ApiError::bad_request("Setting is too long"));
+                }
+                saved["execution"][key] = value.into();
             }
-            saved["execution"][key] = value.into();
         }
     }
     for key in ["browser", "learning"] {
-        if v[key].is_object() {
-            saved[key] = v[key].clone();
+        if let Some(patch) = v[key].as_object() {
+            let mut effective = config.merged()[key]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            effective.extend(patch.clone());
+            saved[key] = Value::Object(effective);
         }
     }
     write_json_atomic(&p, &saved).map_err(internal_error)?;
-    Ok(Json(saved["execution"].clone()))
+    Ok(Json(
+        saved
+            .get("execution")
+            .cloned()
+            .unwrap_or_else(|| config.merged()["execution"].clone()),
+    ))
 }
 
 pub(super) async fn takeover(

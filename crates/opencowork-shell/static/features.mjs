@@ -4,27 +4,6 @@ import { initSubagents } from '/subagents.mjs'
 export function initFeaturePanels({ state, request, composer, status, prepareTask, openSession, setView }) {
   const ui = createUi(state, status), { tr, el, button, bind } = ui
   let references = [], files = [], changes = [], selected = '', previewToken = 0, contextToken = 0, currentId, refreshTimer
-  const settings = el('article', '', 'settings-card feature-settings')
-  const heading = el('h3', tr('电脑控制与后台记忆', 'Computer control and background memory'))
-  const computer = document.createElement('input'); computer.type = 'checkbox'; computer.id = 'computer-enabled'
-  const memory = document.createElement('input'); memory.type = 'checkbox'; memory.id = 'background-memory-enabled'
-  function toggle(input, text) { const label = el('label', '', 'feature-toggle'); label.append(input, el('span', text)); return label }
-  const feedback = el('p', '', 'settings-card-copy'); feedback.setAttribute('role', 'status')
-  settings.append(heading,
-    toggle(computer, tr('开启电脑控制（默认开启）', 'Enable computer control (on by default)')),
-    el('p', tr('允许智能体查看窗口、截图和操作鼠标键盘。关闭时会停止当前任务；也可以随时使用聊天中的停止按钮。', 'Let the agent inspect windows, capture screenshots and use the mouse and keyboard. Disabling stops active turns. The chat Stop button is always available.'), 'settings-card-copy'),
-    toggle(memory, tr('完成回复后自动提取项目记忆', 'Extract project memories after successful replies')),
-    el('p', tr('每个项目最多每分钟提取一次。首次读取该会话已有的用户和助手文本，之后一次读取全部新增文本。每次最多生成 3 条记忆（768 token），可在记忆设置中编辑或删除。', 'At most once per minute per project. The first request reads the session’s existing user and assistant text. Later requests read all new text since the last successful review. Each review can produce up to 3 notes (768 tokens). Edit or delete them in Memory settings.'), 'settings-card-copy'),
-    button(tr('保存功能设置', 'Save feature settings'), async () => {
-      const result = await request('/api/features', { method: 'POST', body: JSON.stringify({ computerEnabled: computer.checked, backgroundMemoryEnabled: memory.checked }) })
-      computer.checked = result.computerEnabled; memory.checked = result.backgroundMemoryEnabled
-      window.dispatchEvent(new CustomEvent('opencowork:features-changed', { detail: result }))
-      feedback.textContent = tr('设置已保存', 'Settings saved')
-    }), feedback)
-  window.addEventListener('opencowork:features-changed', event => { computer.checked = event.detail.computerEnabled })
-  document.querySelector('#settings-permission-panel .settings-card-list').prepend(settings)
-  request('/api/features').then(data => { computer.checked = data.computerEnabled; memory.checked = data.backgroundMemoryEnabled; computer.disabled = !data.computerSupported; if (!data.computerSupported) feedback.textContent = tr('电脑控制目前支持 Windows。', 'Computer control currently supports Windows.') }).catch(e => { feedback.textContent = e.message })
-
   const tools = el('section', '', 'workspace-tools')
   const childTasks = initSubagents({ ui, request, state, tools })
   const browser = document.createElement('details'); browser.className = 'feature-disclosure'
@@ -32,7 +11,9 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   const toolbar = el('div', '', 'feature-toolbar')
   const search = document.createElement('input'); bind(search, tr('按路径筛选文件', 'Filter files by path'), 'placeholder'); bind(search, search.placeholder, 'aria-label')
   const onlyChanges = document.createElement('input'); onlyChanges.type = 'checkbox'
-  toolbar.append(search, toggle(onlyChanges, tr('只看更改', 'Changed files only')), button(tr('刷新', 'Refresh'), loadFiles))
+  const changeFilter = el('label', '', 'feature-toggle')
+  changeFilter.append(onlyChanges, el('span', tr('只看更改', 'Changed files only')))
+  toolbar.append(search, changeFilter, button(tr('刷新', 'Refresh'), loadFiles))
   const fileList = el('div', '', 'feature-file-list'); const code = el('pre', '', 'feature-file-preview'); code.tabIndex = 0
   const fileActions = el('div', '', 'feature-toolbar'); const fileTitle = el('strong', tr('选择文件查看内容', 'Choose a file'))
   const contentButton = button(tr('内容', 'Content'), () => showFile(selected, false))
@@ -96,13 +77,17 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   async function refresh() {
     const id = state.currentSessionId
     if (currentId !== id) { currentId = id; references = []; renderReferences(); taskBody.replaceChildren(); diagBody.replaceChildren(); taskSummary.textContent = tr('任务步骤', 'Task steps'); hasPendingSteps = false; taskStatus.textContent = ''; updateControls() }
-    const previousSelection = sessions.value
-    sessions.replaceChildren(...(state.bootstrap?.sessions || []).filter(s => s.id !== id).map(s => { const option = el('option', s.title); option.value = s.id; return option }))
-    if ([...sessions.options].some(o => o.value === previousSelection)) sessions.value = previousSelection
+    if (sessions.__source !== state.bootstrap?.sessions || sessions.__id !== id) {
+      sessions.__source = state.bootstrap?.sessions
+      sessions.__id = id
+      const previousSelection = sessions.value
+      sessions.replaceChildren(...(state.bootstrap?.sessions || []).filter(s => s.id !== id).map(s => { const option = el('option', s.title); option.value = s.id; return option }))
+      if ([...sessions.options].some(o => o.value === previousSelection)) sessions.value = previousSelection
+    }
     updateControls()
     if (!id) return
     const token = ++contextToken
-    const [plan, context] = await Promise.all([request(`/api/task-plan/${encodeURIComponent(id)}`), request(`/api/context-diagnostics/${encodeURIComponent(id)}`)])
+    const [plan, context] = await Promise.all([request(`/api/task-plan/${encodeURIComponent(id)}`), diagnostics.open ? request(`/api/context-diagnostics/${encodeURIComponent(id)}`) : null])
     if (token !== contextToken || id !== state.currentSessionId) return
     taskBody.replaceChildren()
     const steps = plan?.steps || []; const completed = steps.filter(s => s.status === 'completed').length
@@ -118,6 +103,7 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
       if (step.evidence) row.append(el('p', `${tr('验证结果：','Evidence: ')}${step.evidence}`))
       taskBody.append(row)
     }
+    if (!diagnostics.open) return
     diagBody.replaceChildren()
     if (context) {
       for(const metric of (context.requests||[]).slice(-6))diagBody.append(el('p',tr(`请求 ${metric.status} · 首事件 ${metric.firstEventMs??'—'}ms · 首正文 ${metric.firstTextMs??'—'}ms · 总计 ${metric.elapsedMs}ms`,`Request ${metric.status} · first event ${metric.firstEventMs??'—'}ms · first text ${metric.firstTextMs??'—'}ms · total ${metric.elapsedMs}ms`)))
@@ -128,7 +114,8 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
     } else diagBody.append(el('p', tr('完成一轮对话后显示实际选用的上下文来源。', 'Sources selected for the turn appear after a reply completes.')))
   }
   function scheduleRefresh() { if (refreshTimer) return; refreshTimer = setTimeout(() => { refreshTimer = null; refresh().catch(e => status(e.message, true)) }, 150) }
-  const polling = setInterval(() => { if (document.hidden) return; if (state.sending) scheduleRefresh(); if (memory.checked && state.currentView === 'settings') request('/api/background-memory').then(s => {feedback.textContent = tr(`后台记忆：${s.state}${s.notesWritten != null ? `，新增 ${s.notesWritten} 条` : ''}`, `Background memory: ${s.state}${s.notesWritten != null ? `, ${s.notesWritten} notes` : ''}`)}).catch(() => {}) }, 2000)
+  diagnostics.addEventListener('toggle', () => { if (diagnostics.open) scheduleRefresh() })
+  const polling = setInterval(() => { if (!document.hidden && state.sending) scheduleRefresh() }, 2000)
   window.addEventListener('pagehide', () => clearInterval(polling))
   const workflows = initWorkflows({ state, request, composer, status, prepareTask, openSession })
   const taskStatus = el('span', '', 'task-status-summary')
@@ -159,7 +146,16 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
     [tr('上下文与经验', 'Context and knowledge'), [[tr('本次上下文来源与用量'), diagnostics], [tr('历史全文搜索'), historySearch], [tr('记忆来源与冲突'), memories], [tr('可复用技能候选'), learning]]],
   ]) {
     menu.append(el('small', title, 'composer-menu-heading'))
-    for (const [label, item, focus] of entries) menu.append(button(label, () => openPanel(item, focus)))
+    for (const [label, item, focus] of entries) {
+      if (item === task) {
+        menu.append(button(tr('后台任务', 'Background tasks'), () => {
+          closeMenu()
+          add.focus()
+          document.getElementById('background-button').click()
+        }))
+      }
+      menu.append(button(label, () => openPanel(item, focus)))
+    }
   }
   menu.append(button(tr('定时任务与结果收件箱'), () => { closeMenu(); setView('schedules') }))
   add.addEventListener('click', () => {
@@ -180,7 +176,6 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   tools.replaceChildren(menu, panel, parking, liveStatus)
   const attachments = el('div', '', 'composer-attachments'); attachments.append(chips, refBudget)
   composer.before(attachments)
-  document.querySelector('#settings-environment-panel').append(document.querySelector('#runtime-card'))
   function updateControls() {
     const disabled = (n, value) => { n.disabled = Boolean(value || n.dataset.busy) }
     disabled(contentButton, !selected || fileLoading); disabled(diffButton, !selected || fileLoading)
@@ -190,5 +185,5 @@ export function initFeaturePanels({ state, request, composer, status, prepareTas
   }
   tools.addEventListener('ui:action-done', updateControls); sessions.addEventListener('change', updateControls)
   updateControls()
-  return { requestExtras: workflows.requestExtras, updateControls, localize: () => { ui.localize(document); workflows.localize(); if (!panel.hidden) panelTitle.textContent = panelBody.querySelector('summary')?.textContent || ''; scheduleRefresh() }, references: () => [...references], refresh: scheduleRefresh, clear: () => {references=[];renderReferences()} }
+  return { refreshGoal: workflows.refreshGoal, requestExtras: workflows.requestExtras, updateControls, localize: () => { ui.localize(document); workflows.localize(); if (!panel.hidden) panelTitle.textContent = panelBody.querySelector('summary')?.textContent || ''; scheduleRefresh() }, references: () => [...references], refresh: scheduleRefresh, clear: () => {references=[];renderReferences()} }
 }

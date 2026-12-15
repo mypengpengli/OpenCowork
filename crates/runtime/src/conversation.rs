@@ -79,7 +79,22 @@ pub trait ApiClient {
     }
 }
 
+// Reuse the budgeted projection used for compaction checks. Reporting usage
+// to the instrument must not estimate or clone the same history a second time.
+struct PreparedContext {
+    messages: Vec<ConversationMessage>,
+    estimated_input: usize,
+    compacted: Option<(usize, usize, TokenUsage)>,
+}
+
+pub type IndependentRead = fn(&str) -> Result<String, ToolError>;
+
 pub trait ToolExecutor {
+    /// Opt in only for stateless read handlers that do not share a mutable client.
+    fn independent_read(&self, _name: &str) -> Option<IndependentRead> {
+        None
+    }
+
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError>;
 
     fn definitions(&self) -> Vec<RuntimeToolDefinition> {
@@ -189,6 +204,7 @@ pub struct ConversationRuntime<C, T> {
     prompt_augmenter: Option<Box<dyn RuntimePromptAugmenter>>,
     tool_result_budget: ToolResultBudgetConfig,
     user_context: Option<String>,
+    task_id: Option<String>,
     context_config: Option<crate::ContextOptimizerConfig>,
 }
 
@@ -230,8 +246,14 @@ where
             prompt_augmenter: None,
             tool_result_budget: ToolResultBudgetConfig::default(),
             user_context: None,
+            task_id: None,
             context_config: None,
         }
+    }
+
+    pub fn with_task_id(mut self, id: Option<String>) -> Self {
+        self.task_id = id;
+        self
     }
 
     pub fn with_limits(mut self, limits: TurnLimits) -> Self {
@@ -303,9 +325,10 @@ where
             )));
         }
 
-        self.session
-            .messages
-            .push(ConversationMessage::user(user_input));
+        self.session.messages.push(ConversationMessage::task_input(
+            user_input,
+            self.task_id.clone(),
+        ));
         if let Some(context) = self.user_context.take() {
             self.session
                 .messages
@@ -338,7 +361,9 @@ where
                         let text = item["text"].as_str().unwrap_or("");
                         if !id.is_empty() && !text.is_empty() && consumed.insert(id.to_string()) {
                             self.session.delivered_user_messages.insert(id.to_string());
-                            self.session.messages.push(ConversationMessage::user(text));
+                            self.session
+                                .messages
+                                .push(ConversationMessage::task_input(text, self.task_id.clone()));
                             if let Some(ref mut sink) = observer {
                                 sink.on_user_message(id, text);
                             }
@@ -365,15 +390,15 @@ where
                 ));
             }
 
-            if let Some((before, after, summary_usage)) = self.prepare_request_context(false)? {
+            let prepared = self.prepare_request_context(false)?;
+            if let Some((before, after, summary_usage)) = prepared.compacted {
                 if let Some(ref mut observer) = observer {
                     observer.on_assistant_event(&AssistantEvent::Usage(summary_usage));
                     observer.on_context_compacted(&self.session, before, after);
                 }
             }
-            let request_messages =
-                budget_session_tool_results(&self.session, self.tool_result_budget.clone())
-                    .messages;
+            let estimated_input = prepared.estimated_input;
+            let request_messages = prepared.messages;
             let request = ApiRequest {
                 system_prompt: self.system_prompt.clone(),
                 messages: request_messages,
@@ -388,6 +413,11 @@ where
                     .map(|c| c.model.clone())
                     .unwrap_or_default(),
                 started_at: crate::process_sessions::now_ms(),
+                task_id: self.task_id.clone(),
+                context_window: self.context_config.as_ref().map_or(0, |c| {
+                    crate::get_context_window_for_model(&c.model, c.context_window_tokens_override)
+                }),
+                estimated_input,
                 status: "running".into(),
                 ..Default::default()
             };
@@ -453,7 +483,7 @@ where
                 {
                     overflow_retries += 1;
                     if let Some((before, after, summary_usage)) =
-                        self.prepare_request_context(true)?
+                        self.prepare_request_context(true)?.compacted
                     {
                         if let Some(ref mut sink) = observer {
                             sink.on_assistant_event(&AssistantEvent::Usage(summary_usage));
@@ -478,62 +508,75 @@ where
                 break;
             }
 
-            for pending_tool in pending {
-                if start.elapsed().as_secs() >= self.limits.max_seconds
-                    || self
-                        .usage_tracker
-                        .cumulative()
-                        .total_tokens()
-                        .saturating_sub(initial_tokens)
-                        >= self.limits.max_tokens
+            let mut ready = std::collections::VecDeque::new();
+            for (position, pending_tool) in pending.iter().enumerate() {
+                if ready.is_empty()
+                    && (start.elapsed().as_secs() >= self.limits.max_seconds
+                        || self
+                            .usage_tracker
+                            .cumulative()
+                            .total_tokens()
+                            .saturating_sub(initial_tokens)
+                            >= self.limits.max_tokens)
                 {
                     return Err(RuntimeError::new(
                         "turn_budget_reached: tool not executed; progress saved",
                     ));
                 }
                 let operation = format!("{}:{}", pending_tool.name, pending_tool.input);
-                let decision = if let Some(ref mut prompt) = prompter {
-                    self.permission_policy.authorize(
-                        &pending_tool.name,
-                        &pending_tool.input,
-                        pending_tool.required_permission,
-                        Some(&mut **prompt),
-                    )
+                if ready.is_empty() {
+                    ready = self.read_batch(&pending[position..]);
+                }
+                let message = if let Some(completed) = ready.pop_front() {
+                    completed
                 } else {
-                    self.permission_policy.authorize(
-                        &pending_tool.name,
-                        &pending_tool.input,
-                        pending_tool.required_permission,
-                        None,
-                    )
-                };
-
-                let message = match decision {
-                    PermissionDecision::Allow => self.execute_tool_use(pending_tool),
-                    PermissionDecision::Deny { reason } => {
-                        let denial_hook = self.hooks.run_permission_denied(
+                    let pending_tool = pending_tool.clone();
+                    let decision = if let Some(ref mut prompt) = prompter {
+                        self.permission_policy.authorize(
                             &pending_tool.name,
                             &pending_tool.input,
-                            &reason,
-                        );
-                        ConversationMessage::tool_result(
-                            pending_tool.id,
-                            pending_tool.name,
-                            merge_feedback(reason, denial_hook.messages(), denial_hook.is_denied()),
-                            true,
+                            pending_tool.required_permission,
+                            Some(&mut **prompt),
                         )
+                    } else {
+                        self.permission_policy.authorize(
+                            &pending_tool.name,
+                            &pending_tool.input,
+                            pending_tool.required_permission,
+                            None,
+                        )
+                    };
+
+                    match decision {
+                        PermissionDecision::Allow => self.execute_tool_use(pending_tool),
+                        PermissionDecision::Deny { reason } => {
+                            let denial_hook = self.hooks.run_permission_denied(
+                                &pending_tool.name,
+                                &pending_tool.input,
+                                &reason,
+                            );
+                            ConversationMessage::tool_result(
+                                pending_tool.id,
+                                pending_tool.name,
+                                merge_feedback(
+                                    reason,
+                                    denial_hook.messages(),
+                                    denial_hook.is_denied(),
+                                ),
+                                true,
+                            )
+                        }
                     }
                 };
                 if let Some(ref mut observer) = observer {
                     observer.on_tool_result(&message);
                 }
-                let signature = format!("{}:{:?}", operation, message.blocks);
                 // Tool-call IDs vary each time; only compare the action and actual output.
                 let signature = match message.blocks.first() {
                     Some(ContentBlock::ToolResult {
                         output, is_error, ..
                     }) => format!("{}:{}:{}", operation, is_error, output),
-                    _ => signature,
+                    _ => format!("{}:{:?}", operation, message.blocks),
                 };
                 let expected_wait = match message.blocks.first() {
                     Some(ContentBlock::ToolResult {
@@ -609,13 +652,16 @@ where
         &self.usage_tracker
     }
 
-    fn prepare_request_context(
-        &mut self,
-        force: bool,
-    ) -> Result<Option<(usize, usize, TokenUsage)>, RuntimeError> {
+    fn prepare_request_context(&mut self, force: bool) -> Result<PreparedContext, RuntimeError> {
         let compaction_start = std::time::Instant::now();
+        let projection =
+            budget_session_tool_results(&self.session, self.tool_result_budget.clone());
         let Some(config) = self.context_config.clone() else {
-            return Ok(None);
+            return Ok(PreparedContext {
+                messages: projection.messages,
+                estimated_input: 0,
+                compacted: None,
+            });
         };
         let threshold = crate::get_auto_compact_threshold(
             &config.model,
@@ -629,11 +675,13 @@ where
         if overhead >= threshold {
             return Err(RuntimeError::new("context_budget_exceeded: system instructions and tools exceed this model's input budget"));
         }
-        let projection =
-            budget_session_tool_results(&self.session, self.tool_result_budget.clone());
         let before = measured_context_tokens(&projection, overhead);
         if before < threshold {
-            return Ok(None);
+            return Ok(PreparedContext {
+                messages: projection.messages,
+                estimated_input: before,
+                compacted: None,
+            });
         }
         let budget = threshold - overhead;
         let mut preserve = 0;
@@ -668,10 +716,9 @@ where
         } else {
             compact_session(&self.session, compact_config)
         };
-        let after = measured_context_tokens(
-            &budget_session_tool_results(&next.compacted_session, self.tool_result_budget.clone()),
-            overhead,
-        );
+        let updated =
+            budget_session_tool_results(&next.compacted_session, self.tool_result_budget.clone());
+        let after = measured_context_tokens(&updated, overhead);
         if after >= threshold || after >= before {
             return Err(RuntimeError::new("compaction_failed: checkpoint did not fit the model budget; original history retained"));
         }
@@ -684,7 +731,11 @@ where
             });
         }
         self.session = next.compacted_session;
-        Ok(Some((before, after, summary_usage)))
+        Ok(PreparedContext {
+            messages: updated.messages,
+            estimated_input: after,
+            compacted: Some((before, after, summary_usage)),
+        })
     }
 
     fn request_overhead_tokens(&self) -> usize {
@@ -730,6 +781,68 @@ where
             })
             .unwrap_or(false);
         text + if screenshot { 4096 } else { 0 }
+    }
+
+    // A write, unrecognized tool or configured hook is an ordering barrier.
+    // Run authorization on the parent thread and publish results in request order.
+    fn read_batch(
+        &self,
+        pending: &[PendingToolUse],
+    ) -> std::collections::VecDeque<ConversationMessage> {
+        if pending.len() < 2 || self.hooks != HookRunner::default() {
+            return Default::default();
+        }
+        let mut batch = Vec::new();
+        for (i, call) in pending.iter().take(4).enumerate() {
+            let Some(read) = self.tool_executor.independent_read(&call.name) else {
+                break;
+            };
+            if call.required_permission != PermissionMode::ReadOnly
+                || pending[..i]
+                    .iter()
+                    .any(|p| p.name == call.name && p.input == call.input)
+                || self.permission_policy.authorize(
+                    &call.name,
+                    &call.input,
+                    call.required_permission,
+                    None,
+                ) != PermissionDecision::Allow
+            {
+                break;
+            }
+            batch.push((call, read));
+        }
+        if batch.len() < 2 {
+            return Default::default();
+        }
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .into_iter()
+                .map(|(call, read)| {
+                    let job =
+                        std::thread::Builder::new().spawn_scoped(scope, move || read(&call.input));
+                    (call, read, job)
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|(call, read, job)| {
+                    let result = match job {
+                        Ok(thread) => thread
+                            .join()
+                            .unwrap_or_else(|_| Err(ToolError::new("Read worker stopped"))),
+                        Err(_) => read(&call.input),
+                    };
+                    let failed = result.is_err();
+                    ConversationMessage::tool_result(
+                        call.id.clone(),
+                        call.name.clone(),
+                        result.unwrap_or_else(|e| e.to_string()),
+                        failed,
+                    )
+                })
+                .collect()
+        })
     }
 
     fn execute_tool_use(&mut self, pending_tool: PendingToolUse) -> ConversationMessage {
@@ -1261,6 +1374,59 @@ mod tests {
     };
     use crate::session::{ContentBlock, MessageRole, Session};
     use crate::usage::TokenUsage;
+
+    #[test]
+    fn batches_independent_reads_in_order_with_permission_and_write_barriers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        struct Files;
+        impl super::ToolExecutor for Files {
+            fn independent_read(&self, name: &str) -> Option<super::IndependentRead> {
+                if name != "read" {
+                    return None;
+                }
+                Some(|text| {
+                    READS.fetch_add(1, Ordering::SeqCst);
+                    if text == "1" {
+                        return Err(super::ToolError::new("missing"));
+                    }
+                    Ok(text.into())
+                })
+            }
+            fn execute(&mut self, _: &str, _: &str) -> Result<String, super::ToolError> {
+                unreachable!()
+            }
+        }
+        let runtime = ConversationRuntime::new(
+            Session::new(),
+            ScriptedApi { calls: 0 },
+            Files,
+            PermissionPolicy::new(PermissionMode::ReadOnly),
+            vec![],
+            HookRunner::default(),
+        );
+        let mut calls: Vec<_> = (0..6)
+            .map(|i| super::PendingToolUse {
+                id: i.to_string(),
+                input: i.to_string(),
+                name: "read".into(),
+                required_permission: PermissionMode::ReadOnly,
+            })
+            .collect();
+        let result = runtime.read_batch(&calls);
+        assert_eq!(result.len(), 4);
+        for (i, msg) in result.iter().enumerate() {
+            assert!(
+                matches!(&msg.blocks[0], ContentBlock::ToolResult{tool_use_id,is_error,..}
+                if *tool_use_id == i.to_string() && *is_error == (i==1))
+            );
+        }
+        calls[2].name = "write".into();
+        assert_eq!(runtime.read_batch(&calls).len(), 2);
+        calls[1].required_permission = PermissionMode::WorkspaceWrite;
+        assert!(runtime.read_batch(&calls).is_empty());
+        assert_eq!(READS.load(Ordering::SeqCst), 6);
+    }
 
     struct ScriptedApi {
         calls: usize,

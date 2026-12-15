@@ -503,6 +503,7 @@ pub fn microcompact_session_messages(session: &Session) -> MicrocompactResult {
                 .collect::<Vec<_>>();
             if touched {
                 ConversationMessage {
+                    task_id: message.task_id.clone(),
                     context_generation: 0,
                     request_overhead_tokens: None,
                     finish_reason: None,
@@ -904,6 +905,7 @@ pub fn budget_message_tool_results(
     enforce_message_tool_result_budget(&mut blocks, config);
 
     ConversationMessage {
+        task_id: message.task_id.clone(),
         context_generation: 0,
         request_overhead_tokens: None,
         finish_reason: None,
@@ -937,6 +939,7 @@ fn collapse_message_text(message: &ConversationMessage, max_chars: usize) -> Con
         .collect();
 
     ConversationMessage {
+        task_id: message.task_id.clone(),
         context_generation: 0,
         request_overhead_tokens: None,
         finish_reason: None,
@@ -1595,6 +1598,7 @@ mod tests {
             ),
             ConversationMessage::tool_result("1", "bash", "ok ".repeat(200), false),
             ConversationMessage {
+                task_id: None,
                 context_generation: 0,
                 request_overhead_tokens: None,
                 finish_reason: None,
@@ -2106,6 +2110,7 @@ mod tests {
     #[test]
     fn enforces_message_level_tool_result_budget() {
         let message = ConversationMessage {
+            task_id: None,
             context_generation: 0,
             request_overhead_tokens: None,
             finish_reason: None,

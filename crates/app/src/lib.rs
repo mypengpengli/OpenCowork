@@ -59,6 +59,8 @@ pub enum AppEvent {
         reason: String,
     },
     UserMessage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
         id: String,
         text: String,
     },
@@ -96,6 +98,8 @@ pub struct AppRuntime {
     config: RuntimeConfig,
     config_home: PathBuf,
     permission_mode: PermissionMode,
+    provider_override: Option<OpenAiCompatProfile>,
+    task_id: Option<String>,
     plugin_tools: Vec<PluginTool>,
     plugin_hooks: PluginHooks,
     mcp_bundle: McpRuntimeBundle,
@@ -119,6 +123,15 @@ struct EventObserver<'a> {
 }
 
 impl AppRuntime {
+    pub fn with_task_id(mut self, id: Option<String>) -> Self {
+        self.task_id = id;
+        self
+    }
+
+    pub fn with_provider(mut self, profile: OpenAiCompatProfile) -> Self {
+        self.provider_override = Some(profile);
+        self
+    }
     pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
         self.permission_mode = mode;
         self
@@ -141,6 +154,8 @@ impl AppRuntime {
             config,
             config_home,
             permission_mode,
+            provider_override: None,
+            task_id: None,
             plugin_tools,
             plugin_hooks,
             mcp_bundle,
@@ -213,7 +228,10 @@ impl AppRuntime {
         user_context: &str,
         mut sink: Option<&mut dyn FnMut(AppEvent)>,
     ) -> Result<AppTurnExecution, Box<dyn std::error::Error>> {
-        let profile = resolve_provider_profile(&self.config, model);
+        let profile = self
+            .provider_override
+            .clone()
+            .unwrap_or_else(|| resolve_provider_profile(&self.config, model));
         let provider = OpenAiCompatClient::from_profile(profile)?;
         let mut prepared = self.prepare_turn_context(model, &session, Some(user_input))?;
         prepared.prompt.estimated_tokens += (user_context.len() + user_input.len()) / 4 + 1;
@@ -268,6 +286,7 @@ impl AppRuntime {
         .with_context_config(context_optimizer_config(&self.config, model))
         .with_limits(execution_limits(&self.config))
         .with_user_context(user_context)
+        .with_task_id(self.task_id.clone())
         .with_tool_result_budget(tool_result_budget_config(
             &self.config,
             self.config_home.join("tool-results"),
@@ -304,7 +323,7 @@ impl AppRuntime {
     }
 
     fn build_registry(&self) -> Result<GlobalToolRegistry, String> {
-        let skill_catalog = SkillCatalog::discover(&skill_roots(&self.cwd, &self.config_home));
+        let skill_catalog = enabled_skills(&self.cwd, &self.config_home, &self.config);
         GlobalToolRegistry::with_extensions(
             self.plugin_tools.clone(),
             self.mcp_bundle.tools.clone(),
@@ -340,7 +359,9 @@ impl AppRuntime {
             &mut hydrated_session,
             model,
             pending_user_input,
-            resolve_provider_profile(&self.config, model),
+            self.provider_override
+                .clone()
+                .unwrap_or_else(|| resolve_provider_profile(&self.config, model)),
         )?;
         let optimizer = ContextOptimizer::new(context_optimizer_config(&self.config, model));
         let preparation = opencowork_runtime::SessionPreparation {
@@ -409,7 +430,7 @@ impl AppRuntime {
 
 impl ConditionalPromptAugmenter {
     fn new(cwd: &Path, config_home: &Path, session: &Session) -> Self {
-        let catalog = SkillCatalog::discover(&skill_roots(cwd, config_home));
+        let catalog = scoped_skills(cwd, config_home);
         let activated_skills = catalog
             .conditional_matches(cwd, &touched_paths_from_session(cwd, session))
             .into_iter()
@@ -526,6 +547,7 @@ impl RuntimeObserver for EventObserver<'_> {
 
     fn on_user_message(&mut self, id: &str, text: &str) {
         (self.sink)(AppEvent::UserMessage {
+            task_id: None,
             id: id.into(),
             text: text.into(),
         });
@@ -618,7 +640,16 @@ fn schedule_provider_backed_session_memory_refresh(
 }
 
 fn resolve_mcp_bundle(config: &RuntimeConfig, config_home: &Path) -> McpRuntimeBundle {
-    let catalog = McpCatalog::new(config.mcp_servers().clone());
+    let catalog = McpCatalog::new(
+        config
+            .mcp_servers()
+            .iter()
+            .filter(|(name, _)| {
+                config.merged()["shell"]["disabledExtensions"]["mcp"][name.as_str()] != true
+            })
+            .map(|(name, server)| (name.clone(), server.clone()))
+            .collect(),
+    );
     let configured = catalog.tool_definitions();
     let tools = if catalog.servers().is_empty() {
         configured
@@ -700,13 +731,26 @@ fn collect_instruction_sources(
     Ok(sources)
 }
 
+fn enabled_skills(cwd: &Path, home: &Path, config: &RuntimeConfig) -> SkillCatalog {
+    SkillCatalog::discover(&skill_roots(cwd, home)).retain(|skill| {
+        config.merged()["shell"]["disabledExtensions"]["skills"][&skill.name] != true
+    })
+}
+
+fn scoped_skills(cwd: &Path, home: &Path) -> SkillCatalog {
+    match ConfigLoader::new(cwd, home).load() {
+        Ok(config) => enabled_skills(cwd, home, &config),
+        Err(_) => SkillCatalog::default(),
+    }
+}
+
 fn available_skill_listing_source(
     cwd: &Path,
     config_home: &Path,
     config: &RuntimeConfig,
     model: &str,
 ) -> Option<InstructionSource> {
-    let catalog = SkillCatalog::discover(&skill_roots(cwd, config_home));
+    let catalog = enabled_skills(cwd, config_home, config);
     let content = render_skill_listing(
         catalog.skills(),
         Some(get_context_window_for_model(
@@ -732,7 +776,7 @@ fn conditional_skill_instruction_sources(
         return Vec::new();
     }
 
-    let catalog = SkillCatalog::discover(&skill_roots(cwd, config_home));
+    let catalog = scoped_skills(cwd, config_home);
     let mut sources = Vec::new();
     let mut seen = BTreeSet::new();
     for skill in catalog.conditional_matches(cwd, &touched_paths) {

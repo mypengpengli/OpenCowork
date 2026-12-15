@@ -2,6 +2,7 @@ mod acp;
 mod assistant;
 mod background_memory;
 mod chat;
+mod background;
 mod dreaming;
 mod history_search;
 mod learning;
@@ -13,6 +14,8 @@ mod provider_diagnostics;
 mod review;
 mod schedules;
 mod session_actions;
+mod session_index;
+mod settings_transfer;
 mod setup;
 mod subagents;
 mod team_sync;
@@ -62,6 +65,8 @@ struct ShellState {
     config_home: PathBuf,
     acp: AcpCoordinator,
     turns: chat::TurnRegistry,
+    background: background::History,
+    session_index: session_index::Index,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +80,7 @@ struct BootstrapResponse {
     provider: ProviderSettingsView,
     provider_profiles: Vec<ProviderProfileView>,
     active_provider_profile_id: Option<String>,
+    disabled_extensions: Value,
     team_memory_sync: serde_json::Value,
     sessions: Vec<SessionListItem>,
     skills: Vec<SkillView>,
@@ -261,7 +267,7 @@ struct ProviderProfileRecord {
     decision_auth: assistant::decision::Auth,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionListItem {
     id: String,
@@ -309,6 +315,8 @@ struct McpServerView {
 #[serde(rename_all = "camelCase")]
 struct ChatRequest {
     #[serde(default)]
+    background: bool,
+    #[serde(default)]
     turn_id: Option<String>,
     session_id: Option<String>,
     input: String,
@@ -319,6 +327,12 @@ struct ChatRequest {
     #[serde(default)]
     goal: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    provider_profile_id: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -506,7 +520,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let cwd = env::current_dir().context("failed to resolve current directory")?;
     let config_home = default_config_home();
-    let assistant = assistant::Assistant::new(&config_home, &cwd);
     chat::recover(&config_home);
     memory_queue::start(config_home.clone());
     let log_home = config_home.clone();
@@ -514,6 +527,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         opencowork_tools::materials::Store::recover_logs(&log_home, &log_workspace)
     });
+    let assistant = assistant::Assistant::new(&config_home, &cwd);
     let acp = AcpCoordinator::new(cwd.clone(), config_home.clone());
     acp.spawn_background_worker();
     let port = env::var("OPENCOWORK_SHELL_PORT")
@@ -526,9 +540,14 @@ async fn main() -> anyhow::Result<()> {
         config_home,
         acp,
         turns: Default::default(),
+        background: Default::default(),
+        session_index: Default::default(),
     };
 
     let scheduler_state = state.clone();
+    let host_id = uuid::Uuid::new_v4().simple().to_string();
+    let observer = state.turns.clone();
+    let host = host_id.clone();
     opencowork_runtime::process_sessions::start_service(state.config_home.clone());
     subagents::start(state.clone());
     let manager = workspace_manager::WorkspaceManager::new(state)
@@ -633,6 +652,20 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/memory/preferences",
             get(dreaming::get_preferences).post(dreaming::preferences),
+        )
+        .route(
+            "/api/settings-transfer",
+            get(settings_transfer::export).post(settings_transfer::apply),
+        )
+        .route("/api/settings-file/open", post(settings_transfer::open))
+        .route(
+            "/settings-schema.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../static/settings-schema.mjs"),
+                )
+            }),
         )
         .route(
             "/api/memory/inbox",
@@ -813,6 +846,11 @@ async fn main() -> anyhow::Result<()> {
             }),
         )
         .route("/api/provider-probe", post(provider_diagnostics::probe))
+        .route("/api/provider-models", post(provider_diagnostics::models))
+        .route(
+            "/api/settings-extension",
+            post(settings_transfer::extension),
+        )
         .route(
             "/api/schedules",
             get(schedules::list).post(schedules::change),
@@ -822,6 +860,15 @@ async fn main() -> anyhow::Result<()> {
             "/api/worktrees",
             get(worktrees::list).post(worktrees::create),
         )
+        .route("/api/desktop-session", get(move || async move {
+            let running = observer.lock().map(|turns| turns.len()).unwrap_or(1);
+            Json(serde_json::json!({"id":host,"running":running}))
+        }))
+        .route("/api/background", get(background::list))
+        .route("/api/background/:id", get(background::snapshot))
+        .route("/background.mjs", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../static/background.mjs"))
+        }))
         .route("/api/chat", post(chat::stream_turn))
         .route("/api/chat/:id/cancel", post(chat::cancel_turn))
         .route("/api/memory", get(get_memory_overview))
@@ -877,9 +924,12 @@ async fn main() -> anyhow::Result<()> {
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let turns = scheduler_state.turns.clone();
     schedules::start(scheduler_state);
     println!("OpenCowork shell listening at http://{addr}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(background::shutdown_when_idle(turns, port, host_id))
+        .await?;
     Ok(())
 }
 
@@ -939,6 +989,7 @@ fn build_bootstrap(state: &ShellState) -> Result<BootstrapResponse, ApiError> {
         provider: provider_view(&config, &model),
         provider_profiles,
         active_provider_profile_id,
+        disabled_extensions: config.merged()["shell"]["disabledExtensions"].clone(),
         team_memory_sync: serde_json::to_value(sync_status).map_err(internal_error)?,
         sessions: session_items(state)?,
         skills: skill_views(state),
@@ -1583,7 +1634,9 @@ async fn reset_provider(
 async fn list_sessions(
     State(state): State<ShellState>,
 ) -> Result<Json<Vec<SessionListItem>>, ApiError> {
-    Ok(Json(session_items(&state)?))
+    tokio::task::spawn_blocking(move || session_items(&state).map(Json))
+        .await
+        .map_err(internal_error)?
 }
 
 async fn get_session(
@@ -1637,6 +1690,7 @@ async fn delete_session(
         )));
     }
     fs::remove_file(path).map_err(internal_error)?;
+    state.background.lock().map_err(internal_error)?.retain(|item| item.session_id != session_id);
     let _ = fs::remove_file(
         state
             .config_home
@@ -1783,9 +1837,40 @@ fn run_chat_blocking(
     reference_diagnostics: Value,
     on_event: &mut dyn FnMut(AppEvent),
 ) -> Result<ChatResponse, String> {
-    apply_shell_api_key_override(cwd)?;
-    let app = AppRuntime::load(cwd).map_err(|error| error.to_string())?;
-    let model = payload.model.unwrap_or_else(|| app.model().to_string());
+    if payload.provider_profile_id.is_none() {
+        apply_shell_api_key_override(cwd)?;
+    }
+    let mut app = AppRuntime::load(cwd).map_err(|error| error.to_string())?
+        .with_task_id(payload.turn_id.clone());
+    if let Some(mode) = payload.permission_mode.as_deref() {
+        let mode = normalize_permission_mode_label(mode).map_err(|error| error.message)?;
+        app = app.with_permission_mode(match mode {
+            "read-only" => opencowork_runtime::PermissionMode::ReadOnly,
+            "workspace-write" => opencowork_runtime::PermissionMode::WorkspaceWrite,
+            _ => opencowork_runtime::PermissionMode::DangerFullAccess,
+        });
+    }
+    if payload
+        .reasoning_effort
+        .as_deref()
+        .is_some_and(|effort| !["none", "minimal", "low", "medium", "high"].contains(&effort))
+    {
+        return Err("Invalid reasoning effort".into());
+    }
+    let model = if let Some(id) = payload.provider_profile_id.as_deref() {
+        let (model, mut profile) = provider_diagnostics::saved_profile(cwd, id)?;
+        if let Some(effort) = payload.reasoning_effort.as_deref() {
+            profile.reasoning_effort = Some(effort.to_owned());
+        }
+        app = app.with_provider(profile);
+        model
+    } else {
+        if let Some(effort) = payload.reasoning_effort.as_deref() {
+            // Each chat worker owns its environment and processes a single turn.
+            env::set_var("OPENCOWORK_REASONING_EFFORT", effort);
+        }
+        payload.model.unwrap_or_else(|| app.model().to_string())
+    };
 
     let mut events = Vec::new();
     let mut sink = |event: AppEvent| {
@@ -2203,7 +2288,8 @@ fn provider_profile_views(
                 model: profile.model,
                 name: profile.name,
                 api_key: String::new(),
-                has_api_key: !profile.api_key.trim().is_empty(),
+                has_api_key: !profile.api_key.trim().is_empty()
+                    || env::var(&profile.api_key_env).is_ok_and(|key| !key.trim().is_empty()),
                 api_key_env: profile.api_key_env,
                 base_url: profile.base_url,
                 base_url_env: profile.base_url_env,
@@ -2307,22 +2393,7 @@ fn write_provider_profiles(
 }
 
 fn session_items(state: &ShellState) -> Result<Vec<SessionListItem>, ApiError> {
-    let store = SessionStore::new(state.config_home.join("sessions"));
-    store
-        .map_sessions(|descriptor, session| {
-            let title = derive_session_title(&session, &descriptor.id);
-            let preview = derive_session_preview(&session)
-                .filter(|value| !value.eq_ignore_ascii_case(&title));
-            SessionListItem {
-                id: descriptor.id,
-                workspace: session.workspace.clone(),
-                title,
-                preview,
-                message_count: descriptor.message_count,
-                updated_at_unix_ms: descriptor.updated_at_unix_ms,
-            }
-        })
-        .map_err(internal_error)
+    session_index::list(&state.config_home, &state.session_index).map_err(internal_error)
 }
 
 fn build_memory_overview(

@@ -260,6 +260,7 @@ pub(super) fn start(state: ShellState) {
                     let _lease = lease;
                     let _capacity = capacity;
                     let payload = ChatRequest {
+                        background: false,
                         turn_id: Some(run),
                         session_id: Some(session.clone()),
                         input: job["text"].as_str().unwrap_or("").into(),
@@ -267,6 +268,9 @@ pub(super) fn start(state: ShellState) {
                         opened_material_id: None,
                         goal: None,
                         model: None,
+                        provider_profile_id: None,
+                        permission_mode: None,
+                        reasoning_effort: None,
                     };
                     let mut result = serde_json::json!({"jobId":id,"jobName":job["name"],"sessionId":session,"status":"failed","at":now()});
                     match chat::stream_turn(State(state), Json(payload)).await {

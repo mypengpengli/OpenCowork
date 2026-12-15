@@ -47,6 +47,9 @@ pub enum ContentBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationMessage {
+    /// Groups user input, steering and automatic continuations in the local UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub context_generation: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,6 +259,7 @@ impl ConversationMessage {
     #[must_use]
     pub fn system(text: impl Into<String>) -> Self {
         Self {
+            task_id: None,
             context_generation: 0,
             request_overhead_tokens: None,
             finish_reason: None,
@@ -267,7 +271,12 @@ impl ConversationMessage {
 
     #[must_use]
     pub fn user(text: impl Into<String>) -> Self {
+        Self::task_input(text, None)
+    }
+
+    pub fn task_input(text: impl Into<String>, task_id: Option<String>) -> Self {
         Self {
+            task_id,
             context_generation: 0,
             request_overhead_tokens: None,
             finish_reason: None,
@@ -280,6 +289,7 @@ impl ConversationMessage {
     #[must_use]
     pub fn assistant(blocks: Vec<ContentBlock>, usage: Option<TokenUsage>) -> Self {
         Self {
+            task_id: None,
             context_generation: 0,
             request_overhead_tokens: None,
             finish_reason: None,
@@ -297,6 +307,7 @@ impl ConversationMessage {
         is_error: bool,
     ) -> Self {
         Self {
+            task_id: None,
             context_generation: 0,
             request_overhead_tokens: None,
             finish_reason: None,

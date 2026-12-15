@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct RequestMetrics {
     pub id: String,
     pub model: String,
+    pub task_id: Option<String>,
+    pub context_window: usize,
+    pub estimated_input: usize,
     pub started_at: u64,
     pub first_event_ms: Option<u64>,
     pub first_text_ms: Option<u64>,

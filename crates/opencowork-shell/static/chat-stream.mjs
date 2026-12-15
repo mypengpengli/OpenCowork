@@ -68,7 +68,7 @@ export function appendChatEvent(messages, event) {
       assistant().finish_reason = event.reason
       break
     case 'user_message':
-      messages.push({role:'user',blocks:[{type:'text',text:event.text}]}); break
+      messages.push({role:'user',task_id:event.task_id,blocks:[{type:'text',text:event.text}]}); break
     case 'assistant_text_delta': {
       const message = assistant()
       const last = message.blocks.at(-1)

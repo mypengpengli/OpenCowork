@@ -26,6 +26,9 @@ const AUTOMATIC_CONTINUATION_PREFIX: &str = "[OpenCowork automatic continuation]
 pub(super) type TurnRegistry = Arc<Mutex<BTreeMap<String, ActiveTurn>>>;
 
 pub(super) struct ActiveTurn {
+    pub(super) item: super::background::Item,
+    pub(super) detached: bool,
+    pub(super) probes: mpsc::Sender<super::background::Probe>,
     pub(super) session_id: String,
     pub(super) cancel: watch::Sender<bool>,
     pub(super) workspace: std::path::PathBuf,
@@ -133,6 +136,8 @@ pub(super) async fn stream_turn(
         message: "This session is owned by another running turn.".into(),
     })?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (probes, inbox) = mpsc::channel(8);
+    let detached = payload.background;
     {
         let mut turns = state.turns.lock().map_err(internal_error)?;
         if turns.contains_key(&turn_id) || turns.values().any(|turn| turn.session_id == session_id)
@@ -145,6 +150,8 @@ pub(super) async fn stream_turn(
         turns.insert(
             turn_id.clone(),
             ActiveTurn {
+                probes, detached,
+                item: super::background::Item::new(&turn_id,&session_id,state.cwd.clone(), &payload.input),
                 session_id: session_id.clone(),
                 cancel: cancel_tx,
                 workspace: state.cwd.clone(),
@@ -196,6 +203,7 @@ pub(super) async fn stream_turn(
         session.recent_material = Some(opencowork_runtime::MaterialFocus::Version(id.clone()));
     }
     payload.session_id = Some(session_id.clone());
+    payload.turn_id = Some(turn_id.clone());
     let config = super::load_config(&state)?;
     let limits = opencowork_runtime::TurnLimits::from_settings(config.merged());
     opencowork_agents::jobs::TaskStore::new(&state.config_home)
@@ -228,6 +236,22 @@ pub(super) async fn stream_turn(
             .map_err(ApiError::bad_request)?;
     }
     let (sender, receiver) = mpsc::channel(128);
+    // Keep draining after a desktop subscriber leaves. Ordinary API clients
+    // retain cancellation-on-disconnect semantics.
+    let receiver = if detached {
+        let (out, rx) = mpsc::channel(128);
+        let mut source = receiver;
+        tokio::spawn(async move {
+            while let Some(frame) = source.recv().await {
+                if !matches!(tokio::time::timeout(Duration::from_secs(4),out.send(frame)).await,Ok(Ok(()))) {
+                    drop(out);
+                    while source.recv().await.is_some() {}
+                    break;
+                }
+            }
+        });
+        rx
+    } else {receiver};
     tokio::spawn(drive_turn(
         state,
         turn_id,
@@ -241,6 +265,7 @@ pub(super) async fn stream_turn(
         store,
         sender,
         cancel_rx,
+        inbox,
         lease,
     ));
     Ok((
@@ -258,7 +283,7 @@ pub(super) async fn cancel_turn(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let turns = state.turns.lock().map_err(internal_error)?;
-    // Idempotent, including a completion racing with the stop button.
+    // Global task management can stop a turn in any open workspace.
     let requested = turns
         .get(&id)
         .is_some_and(|turn| turn.cancel.send(true).is_ok());
@@ -273,11 +298,14 @@ async fn drive_turn(
     store: SessionStore,
     sender: mpsc::Sender<Bytes>,
     mut cancel: watch::Receiver<bool>,
+    mut inbox: super::background::Inbox,
     lease: TurnLease,
 ) {
     let original_user_input = input.payload.input.clone();
     let transcript_start = input.session.messages.len();
     let mut progress = PartialTurn::new(input.session.clone(), &input.payload.input);
+    progress.task_id = Some(turn_id.clone());
+    progress.session.messages.last_mut().unwrap().task_id = progress.task_id.clone();
     if !input.reference_text.is_empty() {
         progress
             .session
@@ -309,6 +337,7 @@ async fn drive_turn(
             &input,
             &sender,
             &mut cancel,
+            &mut inbox,
             &mut progress,
         )
         .await
@@ -361,6 +390,7 @@ async fn drive_turn(
                 // user bubble in the live event stream.
                 input.session = progress.session.clone();
                 progress.append_internal_user(&continuation);
+                input.payload.turn_id = progress.task_id.clone();
                 input.payload.input = continuation;
                 input.payload.goal = None;
                 input.payload.references.clear();
@@ -422,6 +452,7 @@ async fn drive_turn(
     if matches!(&saved, Ok(Ok(_))) {
         let _ = std::fs::remove_file(&journal);
     }
+    super::background::finish(&state, &turn_id, if matches!(&saved,Ok(Ok(_))) { &response.status } else {"failed"});
     drop(lease);
     if memory_queued && matches!(&saved, Ok(Ok(_))) {
         super::memory_queue::kick(&state);
@@ -442,6 +473,7 @@ async fn execute_worker(
     input: &WorkerInput,
     sender: &mpsc::Sender<Bytes>,
     cancel: &mut watch::Receiver<bool>,
+    inbox: &mut super::background::Inbox,
     progress: &mut PartialTurn,
 ) -> Result<ChatResponse, String> {
     if *cancel.borrow() {
@@ -509,6 +541,11 @@ async fn execute_worker(
             _ = cancel.changed() => break Err("Turn stopped.".into()),
             _ = sender.closed() => break Err("Client disconnected; turn stopped.".into()),
             _ = &mut deadline => break Err("turn_budget_reached: time limit; progress saved".into()),
+            Some(probe) = inbox.recv() => {
+                if !probe.is_closed() {
+                    let _ = probe.send(progress.snapshot());
+                }
+            }
             line = lines.next_line() => {
                 let message: Message = match line {
                     Ok(Some(line)) => match serde_json::from_str(&line) {
@@ -548,6 +585,21 @@ async fn execute_worker(
                             if let Err(e)=checkpoint(&journal,progress) {break Err(e);}
                             if let Err(e)=opencowork_runtime::write_json_atomic(&ack_path,&seq) {break Err(e.to_string());}
                             last_checkpoint=std::time::Instant::now();
+                            if let Ok(mut turns) = state.turns.lock() {
+                                if let Some(turn) = turns.get_mut(turn_id) {
+                                    let item = &mut turn.item;
+                                    item.revision += 1;
+                                    item.phase = match event {
+                                        AppEvent::ToolCall { .. } => { item.calls += 1; "tool" }
+                                        AppEvent::ToolResult { .. } if progress.unresolved.is_empty() => "waiting",
+                                        AppEvent::AssistantTextDelta { .. } => "streaming",
+                                        AppEvent::AssistantReasoningDelta { .. } => "reasoning",
+                                        AppEvent::ToolCallDelta { .. } => "preparing",
+                                        AppEvent::UserMessage { .. } => "waiting",
+                                        _ => item.phase,
+                                    };
+                                }
+                            }
                             if let AppEvent::UserMessage{id,..}=event {let _=super::workflows::ack(&state.config_home,session_id,id);}
                         }
                     },
@@ -653,15 +705,19 @@ pub(super) fn worker_main() -> Result<(), String> {
         } else {
             false
         };
-        let (message_id, next_text) = if let Some(next) = next {
+        let (message_id, next_text, queued) = if let Some(next) = next {
             next
         } else if continue_goal {
             let g = super::workflows::goal(&home, &id);
-            (format!("goal-{}",g["rounds"]),format!("Continue the user's goal: {}. Outstanding verification: {}. Check current state before action; do not repeat completed submissions.",g["text"],g["reason"]))
+            (format!("goal-{}",g["rounds"]),format!("Continue the user's goal: {}. Outstanding verification: {}. Check current state before action; do not repeat completed submissions.",g["text"],g["reason"]),false)
         } else {
             break;
         };
+        if queued {
+            payload.turn_id = Some(Uuid::new_v4().to_string());
+        }
         write_worker_event(AppEvent::UserMessage {
+            task_id: payload.turn_id.clone(),
             id: message_id.clone(),
             text: next_text.clone(),
         })?;
@@ -709,6 +765,7 @@ pub(super) fn worker_main() -> Result<(), String> {
 
 #[derive(Clone)]
 pub(super) struct PartialTurn {
+    task_id: Option<String>,
     session: Session,
     pending: Vec<ContentBlock>,
     usage: Option<opencowork_runtime::TokenUsage>,
@@ -725,6 +782,7 @@ impl PartialTurn {
     pub(super) fn new(mut session: Session, input: &str) -> Self {
         session.messages.push(ConversationMessage::user(input));
         Self {
+            task_id: None,
             session,
             pending: vec![],
             usage: None,
@@ -780,7 +838,8 @@ impl PartialTurn {
                 }
             }
             AppEvent::AssistantFinish { reason } => self.finish_reason = Some(reason.clone()),
-            AppEvent::UserMessage { id, text } => {
+            AppEvent::UserMessage { id, text, task_id } => {
+                if task_id.is_some() { self.task_id = task_id.clone(); }
                 // New queued work can legitimately repeat an earlier action.
                 // Internal budget continuations use append_internal_user and
                 // intentionally retain the same no-progress counter.
@@ -788,7 +847,7 @@ impl PartialTurn {
                 self.repeated_tool_results = 0;
                 self.session.delivered_user_messages.insert(id.clone());
                 self.flush();
-                self.session.messages.push(ConversationMessage::user(text));
+                self.session.messages.push(ConversationMessage::task_input(text, self.task_id.clone()));
             }
             AppEvent::AssistantTextDelta { text } => {
                 if let Some(ContentBlock::Text { text: previous }) = self.pending.last_mut() {
@@ -852,7 +911,7 @@ impl PartialTurn {
 
     fn append_internal_user(&mut self, text: &str) {
         self.flush();
-        self.session.messages.push(ConversationMessage::user(text));
+        self.session.messages.push(ConversationMessage::task_input(text, self.task_id.clone()));
     }
 
     pub(super) fn snapshot(&self) -> Session {

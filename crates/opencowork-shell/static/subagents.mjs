@@ -1,35 +1,10 @@
 export function initSubagents({ ui, request, state, tools }) {
   const { tr, el, button, bind } = ui
-  const settings = el('article', '', 'settings-card')
-  const concurrency = document.createElement('input')
-  concurrency.type = 'number'
-  concurrency.min = '1'
-  concurrency.step = '1'
-  concurrency.value = '6'
-  concurrency.id = 'subagent-concurrency'
-  const depth = document.createElement('input')
-  depth.type = 'number'
-  depth.min = '1'
-  depth.max = '16'
-  depth.value = '1'
-  depth.id = 'subagent-depth'
   const field = (text, input) => { const label = el('label'); label.append(el('span', text), input); return label }
-  const feedback = el('p', '', 'settings-card-copy')
-  feedback.setAttribute('role', 'status')
-  settings.append(el('h3', tr('子智能体', 'Subagents')),
-    field(tr('并发子智能体数量', 'Concurrent subagents'), concurrency),
-    field(tr('最大委派深度', 'Maximum delegation depth'), depth),
-    el('p', tr('主智能体单独计数，超出并发额度的任务排队。子任务共享用量与时间预算。', 'The main agent is counted separately. Extra tasks queue, and children share the usage and time budget.'), 'settings-card-copy'),
-    button(tr('保存子智能体设置', 'Save subagent settings'), async () => {
-      if (!concurrency.reportValidity() || !depth.reportValidity()) return
-      const data = await request('/api/subagents', { method: 'POST', body: JSON.stringify({ maxConcurrent: Number(concurrency.value), maxDepth: Number(depth.value) }) })
-      feedback.textContent = tr('设置已保存', 'Settings saved')
-      render(data)
-    }), feedback)
-  document.querySelector('#settings-permission-panel .settings-card-list').append(settings)
   const panel = document.createElement('details')
   panel.className = 'feature-disclosure'
   const summary = el('summary', tr('子智能体任务', 'Subagent tasks'))
+  const feedback = el('p', '')
   const list = el('div', '', 'feature-file-list')
   const createForm=el('div','','settings-card')
   const name=document.createElement('input');name.placeholder=tr('任务名称（英文、数字、短横线）','Task name (letters, numbers, dashes)');name.maxLength=32;name.id='subagent-task-name'
@@ -43,7 +18,7 @@ export function initSubagents({ ui, request, state, tools }) {
   }))
   const processes=el('div','','feature-file-list')
   const labels = { queued: ['排队', 'Queued'], running: ['运行', 'Running'], waiting: ['等待子任务', 'Waiting'], ready: ['等待执行额度', 'Waiting for capacity'], completed: ['完成', 'Completed'], failed: ['失败', 'Failed'], interrupted: ['中断', 'Interrupted'], cancelled: ['已取消', 'Cancelled'] }
-  panel.append(summary, button(tr('刷新', 'Refresh'), refresh), createForm,list,el('h3',tr('后台进程与终端','Background processes and terminals')),processes)
+  panel.append(summary, button(tr('刷新', 'Refresh'), refresh), feedback,createForm,list,el('h3',tr('后台进程与终端','Background processes and terminals')),processes)
   tools.append(panel)
   let inFlight = false
   let localized = state.locale
@@ -52,11 +27,6 @@ export function initSubagents({ ui, request, state, tools }) {
     const queued = data.tasks.filter(task => task.status === 'queued' || task.status === 'ready').length
     summary.textContent = `${tr('子智能体任务', 'Subagent tasks')} · ${tr('运行', 'Running')} ${running} · ${tr('排队', 'Queued')} ${queued}`
     if(list.contains(document.activeElement)) return
-    const focused = document.activeElement
-    if (focused !== concurrency && focused !== depth) {
-      concurrency.value = data.settings.maxConcurrent ?? 6
-      depth.value = data.settings.maxDepth ?? 1
-    }
     const open = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.id))
     list.replaceChildren()
     const tasks = data.tasks.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 100)
@@ -88,10 +58,11 @@ export function initSubagents({ ui, request, state, tools }) {
   async function refresh() {
     if (inFlight) return
     inFlight = true
+    feedback.hidden = true
     try {
       const [data,records]=await Promise.all([request('/api/subagents'),request('/api/process-sessions')]);render(data)
       processes.replaceChildren(...records.map(record=>{const item=document.createElement('details');item.append(el('summary',`${record.id} · ${record.pty?'PTY':'pipe'} · ${record.status}`),el('pre',record.command));const output=el('pre','','feature-file-preview');item.append(output,button(tr('读取日志','Read output'),async()=>{const data=await request(`/api/process-sessions/${encodeURIComponent(record.id)}`);output.textContent=data.output}));if(['queued','running'].includes(record.status))item.append(button(tr('取消进程','Cancel process'),async()=>{await request(`/api/process-sessions/${encodeURIComponent(record.id)}/cancel`,{method:'POST'});await refresh()}));return item}))
-    } catch (error) { feedback.textContent = error.message } finally { inFlight = false }
+    } catch (error) { feedback.hidden = false; feedback.textContent = error.message } finally { inFlight = false }
   }
   panel.addEventListener('toggle', () => { if (panel.open) void refresh() })
   const timer = setInterval(() => {
