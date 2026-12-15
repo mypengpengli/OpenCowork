@@ -110,10 +110,16 @@ with tempfile.TemporaryDirectory(prefix='opencowork-installer-') as directory:
         if uninstaller.exists():
             result = subprocess.run([str(uninstaller), '/S'], timeout=60)
             assert result.returncode == 0
+            # NSIS starts a temporary copy to finish removing the application.
+            # The shell disappears before the desktop binary and metadata.
+            payload = [application / name for name in (
+                'opencowork-shell.exe', 'opencowork-desktop.exe', 'installation.ini', 'Uninstall.exe',
+            )]
             for _ in range(200):
-                if not (application / 'opencowork-shell.exe').exists():
+                if not any(path.exists() for path in payload):
                     break
                 time.sleep(.05)
+            assert not any(path.exists() for path in payload), [p for p in payload if p.exists()]
         assert not (application / 'opencowork-shell.exe').exists()
         assert not (application / 'opencowork-desktop.exe').exists()
         assert not desktop_link.exists() and not program_group.exists()

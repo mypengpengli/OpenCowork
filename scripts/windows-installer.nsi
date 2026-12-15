@@ -217,6 +217,19 @@ Section "OpenCowork" MainSection
   ${EndIf}
 SectionEnd
 
+; Explorer can briefly hold a newly installed shortcut while reading its icon.
+!macro DeleteShortcut TARGET
+  StrCpy $R2 10
+  ${Do}
+    Delete "${TARGET}"
+    ${IfNot} ${FileExists} "${TARGET}"
+      ${ExitDo}
+    ${EndIf}
+    Sleep 150
+    IntOp $R2 $R2 - 1
+  ${LoopWhile} $R2 > 0
+!macroend
+
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64
@@ -225,9 +238,9 @@ Section "Uninstall"
   ${If} $TestMode == "1"
     StrCpy $RegistrationName "OpenCowork-InstallerTest"
   ${EndIf}
-  Delete "$DESKTOP\$RegistrationName.lnk"
-  Delete "$SMPROGRAMS\$RegistrationName\OpenCowork.lnk"
-  Delete "$SMPROGRAMS\$RegistrationName\Uninstall.lnk"
+  !insertmacro DeleteShortcut "$DESKTOP\$RegistrationName.lnk"
+  !insertmacro DeleteShortcut "$SMPROGRAMS\$RegistrationName\OpenCowork.lnk"
+  !insertmacro DeleteShortcut "$SMPROGRAMS\$RegistrationName\Uninstall.lnk"
   RMDir "$SMPROGRAMS\$RegistrationName"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\$RegistrationName"
   Delete "$INSTDIR\opencowork-shell.exe"
