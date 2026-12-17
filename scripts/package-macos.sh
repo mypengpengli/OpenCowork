@@ -38,7 +38,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:18741/api/health
 curl -fsS http://127.0.0.1:18741/ > "$OPENCOWORK_CONFIG_HOME/page.html"
-grep -q 'nav-assistant-button{display:none' "$OPENCOWORK_CONFIG_HOME/page.html"
+grep -q 'id="nav-assistant-button"' "$OPENCOWORK_CONFIG_HOME/page.html"
 kill "$pid"
 wait "$pid" || true
 trap - EXIT

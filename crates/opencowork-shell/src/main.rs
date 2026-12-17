@@ -488,6 +488,10 @@ impl IntoResponse for ApiError {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(target_os="macos")]
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--highlight-control")) {
+        return assistant::screen::highlight();
+    }
     if env::args().nth(1).as_deref() == Some("--subagent-worker") {
         return tokio::task::spawn_blocking(subagents::worker)
             .await?
@@ -557,6 +561,8 @@ async fn main() -> anyhow::Result<()> {
     let app = app
         .route("/api/assistant/dictate", post(assistant::dictate))
         .route("/api/assistant/cases/:id/guide", post(assistant::guide::guide));
+    #[cfg(target_os="macos")]
+    let app=app.route("/api/assistant/cases/:id/guide",post(assistant::guide::guide));
     let app = app
         .route("/", get(index))
         .route("/app.css", get(app_css))
@@ -940,7 +946,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn index() -> impl IntoResponse {
     #[cfg(target_os = "macos")]
-    let page = INDEX_HTML.replace("</head>", "<style>#composer-dictate,#nav-assistant-button{display:none!important}</style></head>");
+    let page = INDEX_HTML.replace("<head>", "<head><meta name=opencowork-macos content=true>").replace("</head>", "<style>label:has(input[name=autoRunReplies]){display:none!important}</style></head>");
     #[cfg(not(target_os = "macos"))]
     let page = INDEX_HTML;
     Html(page)

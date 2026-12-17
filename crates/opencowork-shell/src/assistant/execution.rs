@@ -292,6 +292,12 @@ fn is_browser(app: &str) -> bool {
             | "opera.exe"
             | "vivaldi.exe"
             | "chromium.exe"
+            | "com.google.chrome"
+            | "com.apple.safari"
+            | "com.microsoft.edgemac"
+            | "org.mozilla.firefox"
+            | "com.brave.browser"
+            | "company.thebrowser.browser"
     )
 }
 
@@ -424,10 +430,15 @@ pub(super) fn run(
         Ok(())
     };
     check_target(idle)?;
+    #[cfg(not(target_os = "macos"))]
     let list = call(&mut computer, &json!({"action":"list_windows"}))?;
     check_target(idle)?;
+    #[cfg(not(target_os = "macos"))]
     let target = find_target(&list, plan, plan.hwnd, plan.pid)?;
+    #[cfg(not(target_os = "macos"))]
     let state = |computer: &mut GlobalToolRegistry| observe_target(computer, plan, target);
+    #[cfg(target_os = "macos")]
+    let state = |_: &mut GlobalToolRegistry| super::screen::controls(plan);
     let mut current = state(&mut computer)?;
     check_target(idle)?;
     validate_site(plan, &current)?;
@@ -444,6 +455,23 @@ pub(super) fn run(
             return Ok(format!("Verified: {}", plan.verify));
         }
         let element = resolve(&current, step, background)?;
+        #[cfg(target_os = "macos")]
+        {
+            super::screen::dispatch(plan, step, element, &current, background, idle, || {
+                check_target(idle)?;
+                progress(index + 1)
+            })?;
+            thread::sleep(Duration::from_millis(100));
+            check_target(idle)?;
+            current = state(&mut computer)?;
+            validate_site(plan, &current)?;
+            if step.action == Action::SetValue
+                && resolve(&current, step, true)?["value"].as_str() != step.value.as_deref()
+            {
+                return Err("Mac field did not confirm the value".into());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if background {
             #[cfg(windows)]
             super::background::dispatch(plan, step, element, &current, || {
@@ -521,6 +549,15 @@ pub(super) fn run(
 }
 
 /// Read the receipt of a prior run, including after a restart with a new window handle.
+#[cfg(target_os = "macos")]
+pub(super) fn verify_receipt(plan: &Plan) -> Result<String, String> {
+    let state = super::screen::controls(plan)?;
+    validate_site(plan, &state)?;
+    verified(&state, &plan.verify)
+        .then(|| format!("Verified: {}", plan.verify))
+        .ok_or("Receipt not visible".into())
+}
+#[cfg(not(target_os = "macos"))]
 pub(super) fn verify_receipt(plan: &Plan) -> Result<String, String> {
     let mut computer = GlobalToolRegistry::builtin();
     let until = Instant::now() + Duration::from_secs(25);
@@ -570,7 +607,11 @@ pub(super) fn inspect(latest: &Observation) -> Value {
     })).unwrap_or_default()
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+pub(super) fn inspect(latest: &Observation) -> Value {
+    super::screen::inspect(latest).unwrap_or_default()
+}
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn matches_start(state: &Value, plan: &Value) -> bool {
     plan["before"].as_str().is_some_and(|s| visible(state, s))
         && (plan["routineId"].is_string()
@@ -722,6 +763,9 @@ fn verified(state: &Value, phrase: &str) -> bool {
 }
 pub(super) fn validate_site(plan: &Plan, state: &Value) -> Result<(), String> {
     if let Some(site) = &plan.site {
+        #[cfg(target_os = "macos")]
+        let actual = state["url"].as_str().and_then(site_host);
+        #[cfg(not(target_os = "macos"))]
         let actual = state["elements"]
             .as_array()
             .into_iter()
@@ -745,12 +789,12 @@ pub(super) fn validate_site(plan: &Plan, state: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn foreground() -> Option<(u64, u32, u32)> {
     super::screen::foreground_input()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn foreground() -> Option<(u64, u32, u32)> {
     None
 }

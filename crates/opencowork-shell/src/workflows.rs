@@ -271,7 +271,7 @@ pub(super) fn assistant_batch_json(
     model_json_request(cwd, instruction, value, images, Some(timeout), provider_id, Some(4096))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows,target_os="macos"))]
 pub(super) fn stream_assistant_batch(
     cwd: &Path, instruction: &str, value: Value, images: Vec<String>, provider: &str,
     mut on_text: impl FnMut(&str),

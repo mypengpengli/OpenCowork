@@ -2794,6 +2794,15 @@ function applyStaticLocale() {
     node.setAttribute('title', t(key))
     if (node.id === 'composer-dictate') node.setAttribute('aria-label', t(key))
   })
+  if (document.querySelector('meta[name=opencowork-macos]')) {
+    const macText = (key, zh, en) => {
+      const el = document.querySelector('[data-i18n="' + key + '"]')
+      if (el) el.textContent = document.documentElement.lang.startsWith('zh') ? zh : en
+    }
+    macText('assistant.intro', '仅观察前台窗口。请在系统设置 → 隐私与安全性中允许屏幕录制，操作控件还需允许辅助功能。关闭窗口后可从程序坞重新打开。', 'Observes the front window only. Allow Screen Recording in Privacy & Security. Controls also require Accessibility. Click the Dock icon to reopen.')
+    macText('assistant.appRulesHint', '每行填写应用标识和规则，例如 com.apple.safari=textOnly。支持 allow、textOnly、localOnly 和 ignore。', 'One bundle ID per line, e.g. com.apple.safari=textOnly. Use allow, textOnly, localOnly or ignore.')
+    macText('assistant.backgroundControls', '在后台操作支持的辅助功能控件', 'Use supported Accessibility controls in the background')
+  }
   if (els.composerStatus.dataset.tone !== 'error' && !state.sending) {
     els.composerStatus.textContent = t('composer.ready')
   }
@@ -7428,6 +7437,11 @@ document.getElementById('queue-next').onclick = () => sendFollowup('queue')
 const dictateButton = document.querySelector('#composer-dictate')
 let dictation
 dictateButton.addEventListener('click', async () => {
+  if (document.querySelector('meta[name=opencowork-macos]')) {
+    els.composerInput.focus()
+    setComposerStatus(document.documentElement.lang.startsWith('zh') ? '按 Mac 的听写快捷键输入语音。可在系统设置 → 键盘 → 听写中查看。' : 'Use your Mac dictation shortcut. See System Settings → Keyboard → Dictation.')
+    return
+  }
   if (dictation) {
     dictation.abort()
     return

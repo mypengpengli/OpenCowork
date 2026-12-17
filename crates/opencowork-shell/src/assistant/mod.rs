@@ -4,18 +4,21 @@ mod background;
 mod cases;
 mod context;
 mod store;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod worker;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use worker::PendingSuggestion;
 pub(super) mod decision;
 mod execution;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) mod guide;
 #[cfg(windows)]
 mod reply;
 #[cfg(windows)]
 mod screen;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+pub(super) mod screen;
 pub(super) mod tasks_api;
 
 use super::{ApiError, ShellState};
@@ -69,9 +72,9 @@ struct Data {
     execution_worker: Option<Uuid>,
     learning_revision: u64,
     session: Option<Uuid>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pending: Option<PendingSuggestion>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     capture_gap: Option<u64>,
 }
 
@@ -246,11 +249,11 @@ pub(super) struct Update {
 
 impl Assistant {
     pub(super) fn new(home: &FsPath, cwd: &FsPath) -> Self {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let desktop_pid = std::env::var("OPENCOWORK_DESKTOP_PID")
             .ok()
             .and_then(|value| value.parse().ok());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let desktop_pid = None;
         let path = home.join("as-desktop");
         let (store, log, mut learning, mut error) = match store::Store::open(&path) {
@@ -339,9 +342,9 @@ impl Assistant {
                     execution_worker: None,
                     learning_revision: 0,
                     session: None,
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     pending: None,
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     capture_gap: None,
                 }),
                 wake: Condvar::new(),
@@ -358,7 +361,7 @@ impl Assistant {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(pid) = desktop_pid {
             let worker = assistant.clone();
             if let Err(error) = std::thread::Builder::new()
@@ -379,7 +382,7 @@ impl Assistant {
                 assistant.data().analysis_error = Some(error.to_string());
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = cwd;
         assistant
     }
@@ -558,8 +561,9 @@ impl Assistant {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn watch_escape(&self) {
+        #[cfg(windows)]
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
         let mut down = false;
         let mut first = None::<Instant>;
@@ -572,6 +576,9 @@ impl Assistant {
                 .unwrap_or_else(|error| error.into_inner());
             let session = data.session;
             drop(data);
+            #[cfg(target_os = "macos")]
+            let pressed = screen::escape();
+            #[cfg(windows)]
             let pressed = unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) } < 0;
             if pressed && !down {
                 if first.is_some_and(|at| at.elapsed() <= Duration::from_secs(1)) {
@@ -591,7 +598,7 @@ impl Assistant {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn run(&self, pid: u32) {
         loop {
             let data = self.data();
@@ -615,7 +622,7 @@ impl Assistant {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn observe(&self, pid: u32, revision: u64) -> anyhow::Result<()> {
         let _lock = screen::ObserverLock::acquire()?;
         let mut screen = screen::Screen::new()?;

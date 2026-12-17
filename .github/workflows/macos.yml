@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/macos.yml
       - scripts/package-macos.sh
+      - crates/opencowork-shell/src/assistant/mac.*
+      - crates/opencowork-shell/build.rs
 permissions:
   contents: read
 env:

@@ -111,6 +111,12 @@ fn run() -> anyhow::Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            #[cfg(target_os="macos")]
+            Event::Reopen { .. } => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }
             Event::UserEvent(DesktopEvent::Show) => {
                 window.set_visible(true);
                 window.set_minimized(false);
@@ -149,7 +155,7 @@ fn run() -> anyhow::Result<()> {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } if tray.is_some() => {
+            } if tray.is_some() || cfg!(target_os="macos") => {
                 window.set_visible(false);
             }
             Event::UserEvent(DesktopEvent::Quit)

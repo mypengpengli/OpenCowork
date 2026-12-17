@@ -415,7 +415,7 @@ export function initAssistant({ request, t }) {
     const appRules = Object.create(null)
     for (const line of body.appRules.split('\n').map(row => row.trim()).filter(Boolean)) {
       const [name, policy, ...extra] = line.split('=').map(value => value.trim())
-      if (extra.length || !name.toLowerCase().endsWith('.exe') || !['allow', 'textOnly', 'localOnly', 'ignore'].includes(policy) || name.toLowerCase() in appRules) {
+      if (extra.length || (document.querySelector('meta[name=opencowork-macos]') ? !name : !name.toLowerCase().endsWith('.exe')) || !['allow', 'textOnly', 'localOnly', 'ignore'].includes(policy) || name.toLowerCase() in appRules) {
         connection.textContent = tr('请检查应用名称、规则类型和重复的程序名。', 'Check executable names, policy values, and duplicates.')
         return
       }

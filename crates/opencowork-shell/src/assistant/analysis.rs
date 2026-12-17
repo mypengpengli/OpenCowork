@@ -152,7 +152,7 @@ pub(super) struct Suggested {
     plan: Option<serde_json::Value>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows,target_os="macos"))]
 impl Suggested {
     pub(super) fn validate_target(&mut self, state: &serde_json::Value) {
         if let Some(plan) = &self.plan {

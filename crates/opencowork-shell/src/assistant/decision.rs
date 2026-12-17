@@ -139,7 +139,11 @@ impl Settings {
                 name.len() > 255
                     || name != &name.to_ascii_lowercase()
                     || name.contains(['/', '\\', '\n', '\r', '='])
-                    || !name.ends_with(".exe")
+                    || if cfg!(target_os = "macos") {
+                        name.is_empty()
+                    } else {
+                        !name.ends_with(".exe")
+                    }
                     || name.trim() != name
             })
         {

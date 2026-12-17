@@ -7,6 +7,7 @@ use axum::{
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+#[cfg(windows)]
 use windows::{
     core::w,
     Win32::{
@@ -86,24 +87,35 @@ fn show(assistant: Assistant, id: Uuid, highlight: Highlight) -> Result<(), Stri
     let state = execution::inspect(&observation);
     execution::validate_site(&plan, &state)?;
     let item = execution::resolve(&state, step, false)?;
-    let coordinate = |v: &serde_json::Value| {
-        v.as_i64()
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or("Missing control bounds")
-    };
-    let x = coordinate(&state["window"]["x"])? + coordinate(&item["left"])?;
-    let y = coordinate(&state["window"]["y"])? + coordinate(&item["top"])?;
-    let width = coordinate(&item["width"])?;
-    let height = coordinate(&item["height"])?;
-    if width <= 0 || height <= 0 || !focused() || !active() {
-        return Err("Target changed".into());
+    #[cfg(target_os = "macos")]
+    {
+        let stamp = screen::foreground_input();
+        screen::outline(item, || {
+            active() && focused() && screen::foreground_input() == stamp
+        })
     }
-    let stamp = screen::foreground_input();
-    outline(x, y, width, height, || {
-        active() && screen::foreground_input() == stamp
-    })
+    #[cfg(windows)]
+    {
+        let coordinate = |v: &serde_json::Value| {
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or("Missing control bounds")
+        };
+        let x = coordinate(&state["window"]["x"])? + coordinate(&item["left"])?;
+        let y = coordinate(&state["window"]["y"])? + coordinate(&item["top"])?;
+        let width = coordinate(&item["width"])?;
+        let height = coordinate(&item["height"])?;
+        if width <= 0 || height <= 0 || !focused() || !active() {
+            return Err("Target changed".into());
+        }
+        let stamp = screen::foreground_input();
+        outline(x, y, width, height, || {
+            active() && screen::foreground_input() == stamp
+        })
+    }
 }
 
+#[cfg(windows)]
 // A transparent, non-activating popup. No mouse or keyboard events are posted.
 fn outline(
     x: i32,
