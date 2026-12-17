@@ -11,7 +11,7 @@ mkdir -p "$bin" "$app/Contents/Resources"
 cp third-party/portable-pty-LICENSE.txt "$app/Contents/Resources/"
 for exe in opencowork-shell opencowork-desktop; do
   lipo -create "dist/binaries-aarch64/$exe" "dist/binaries-x86_64/$exe" -output "$bin/$exe"
-  lipo -verify_arch arm64 x86_64 "$bin/$exe"
+  lipo "$bin/$exe" -verify_arch arm64 x86_64
   chmod 755 "$bin/$exe"
 done
 cat > "$app/Contents/Info.plist" <<EOF
@@ -42,6 +42,27 @@ grep -q 'nav-assistant-button{display:none' "$OPENCOWORK_CONFIG_HOME/page.html"
 kill "$pid"
 wait "$pid" || true
 trap - EXIT
+# Exercise the actual desktop and its own child process from a Finder-like cwd.
+cd /
+"$bin/opencowork-desktop" &
+desktop=$!
+trap 'kill "$desktop" 2>/dev/null || true' EXIT
+for attempt in {1..30}; do
+  kill -0 "$desktop"
+  child=$(pgrep -P "$desktop" -f '/opencowork-shell' | head -1 || true)
+  if [[ -n "$child" ]]; then
+    address=$(lsof -nP -a -p "$child" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n127\.0\.0\.1:/127.0.0.1:/p' | head -1 || true)
+    if [[ -n "$address" ]] && curl -fsS "http://$address/api/health"; then break; fi
+  fi
+  sleep 1
+done
+sleep 4
+kill -0 "$desktop"
+curl -fsS "http://${address:?No desktop listener}/api/health"
+kill "$desktop" "$child"
+wait "$desktop" || true
+trap - EXIT
+cd - >/dev/null
 ln -s /Applications "$stage/Applications"
 out="dist/OpenCowork-AS-$version-$(git rev-parse --short HEAD)-Universal.dmg"
 hdiutil create -volname OpenCowork -srcfolder "$stage" -format UDZO "$out"
