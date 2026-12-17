@@ -31,7 +31,9 @@ static NSDictionary *windowInfo(NSNumber *requested) {
         NSNumber *wid=w[(__bridge NSString *)kCGWindowNumber], *pid=w[(__bridge NSString *)kCGWindowOwnerPID];
         if (requested && ![requested isEqual:wid]) continue;
         NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
-        if (!requested && app.processIdentifier != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) continue;
+        // CGWindowList is in front-to-back order. A headless shell has no AppKit event
+        // loop to refresh NSWorkspace's cached frontmostApplication.
+        if (!app) return nil;
         NSString *bundle=app.bundleIdentifier.lowercaseString ?: @"";
         return @{@"hwnd":wid,@"pid":pid,@"app":bundle,@"window":w[(__bridge NSString *)kCGWindowName] ?: @"",
                  @"bounds":w[(__bridge NSString *)kCGWindowBounds],@"stamp":@(inputStamp())};
@@ -75,6 +77,21 @@ static CGImageRef capture(CGWindowID wid) {
         kCGWindowImageBoundsIgnoreFraming|kCGWindowImageNominalResolution);
 }
 
+static NSString *recognize(NSBitmapImageRep *bitmap) {
+    VNRecognizeTextRequest *req=[VNRecognizeTextRequest new];
+    req.recognitionLanguages=@[@"zh-Hans",@"en-US"];
+    req.recognitionLevel=VNRequestTextRecognitionLevelAccurate;
+    req.usesLanguageCorrection=NO;
+    VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:bitmap.CGImage options:@{}];
+    if (![handler performRequests:@[req] error:nil]) return nil;
+    NSMutableArray *lines=[NSMutableArray array];
+    for (VNRecognizedTextObservation *line in req.results) {
+        VNRecognizedText *text=[line topCandidates:1].firstObject;
+        if (text.string) [lines addObject:text.string];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 static NSDictionary *sample(NSDictionary *q) {
     if (!CGPreflightScreenCaptureAccess()) return failure(@"请在系统设置 → 隐私与安全性 → 屏幕录制中允许 OpenCowork，重新打开后开始观察。");
     if (!same(q,windowInfo(nil))) return @{};
@@ -89,19 +106,10 @@ static NSDictionary *sample(NSDictionary *q) {
     const uint8_t *bytes=png.bytes;
     for (NSUInteger i=0;i<png.length;i++) hash=(hash^bytes[i])*1099511628211ULL;
     if ([q[@"hash"] isEqual:@(hash)]) return @{@"unchanged":@YES};
-    VNRecognizeTextRequest *req=[VNRecognizeTextRequest new];
-    req.recognitionLanguages=@[@"zh-Hans",@"en-US"];
-    req.recognitionLevel=VNRequestTextRecognitionLevelAccurate;
-    req.usesLanguageCorrection=NO;
-    VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:bitmap.CGImage options:@{}];
-    if (![handler performRequests:@[req] error:nil]) return failure(@"Vision OCR failed");
-    NSMutableArray *lines=[NSMutableArray array];
-    for (VNRecognizedTextObservation *line in req.results) {
-        VNRecognizedText *text=[line topCandidates:1].firstObject;
-        if (text.string) [lines addObject:text.string];
-    }
+    NSString *text=recognize(bitmap);
+    if (!text) return failure(@"Vision OCR failed");
     if (!same(q,windowInfo(nil))) return @{};
-    return @{@"hash":@(hash),@"text":[lines componentsJoinedByString:@"\n"],@"png":[png base64EncodedStringWithOptions:0]};
+    return @{@"hash":@(hash),@"text":text,@"png":[png base64EncodedStringWithOptions:0]};
 }
 
 static id attr(AXUIElementRef el, NSString *key) {

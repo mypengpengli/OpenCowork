@@ -16,6 +16,10 @@ use wry::WebViewBuilder;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(windows, target_os = "macos"))]
+mod notices;
 #[cfg(windows)]
 mod tray;
 
@@ -23,9 +27,9 @@ enum DesktopEvent {
     Show,
     Pause,
     Quit,
-    #[cfg(windows)]
-    Notice(tray::Notice),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
+    Notice(notices::Notice),
+    #[cfg(any(windows, target_os = "macos"))]
     ShowAssistant,
 }
 
@@ -103,15 +107,20 @@ fn run() -> anyhow::Result<()> {
     let mut tray = tray::Tray::new(&window, event_loop.create_proxy()).ok();
     #[cfg(windows)]
     if tray.is_some() {
-        tray::watch_notices(&shell_url, event_loop.create_proxy());
+        notices::watch_notices(&shell_url, event_loop.create_proxy());
     }
     #[cfg(not(windows))]
     let mut tray: Option<()> = None;
 
+    #[cfg(target_os = "macos")]
+    {
+        mac::install(event_loop.create_proxy());
+        notices::watch_notices(&shell_url, event_loop.create_proxy());
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            #[cfg(target_os="macos")]
+            #[cfg(target_os = "macos")]
             Event::Reopen { .. } => {
                 window.set_visible(true);
                 window.set_minimized(false);
@@ -128,7 +137,15 @@ fn run() -> anyhow::Result<()> {
                     tray.notify(notice);
                 }
             }
-            #[cfg(windows)]
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(DesktopEvent::Notice(notice)) if !window.is_focused() => {
+                mac::notify(notice)
+            }
+            #[cfg(target_os = "macos")]
+            Event::LoopDestroyed => {
+                let _ = terminate_shell_process(&mut shell_child);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
             Event::UserEvent(DesktopEvent::ShowAssistant) => {
                 window.set_visible(true);
                 window.set_minimized(false);
@@ -155,7 +172,7 @@ fn run() -> anyhow::Result<()> {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } if tray.is_some() || cfg!(target_os="macos") => {
+            } if tray.is_some() || cfg!(target_os = "macos") => {
                 window.set_visible(false);
             }
             Event::UserEvent(DesktopEvent::Quit)

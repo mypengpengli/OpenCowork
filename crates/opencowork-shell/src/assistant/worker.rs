@@ -38,7 +38,9 @@ impl Assistant {
                 .wake
                 .wait_timeout(data, Duration::from_millis(500))
                 .unwrap_or_else(|error| error.into_inner());
-            let foreground = screen::foreground_input();
+            let foreground = (data.enabled && data.decision.analyze_automatically)
+                .then(screen::foreground_input)
+                .flatten();
             if input != foreground {
                 input = foreground;
                 quiet_since = Instant::now();

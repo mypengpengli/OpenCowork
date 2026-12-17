@@ -8,6 +8,9 @@ on:
       - scripts/package-macos.sh
       - crates/opencowork-shell/src/assistant/mac.*
       - crates/opencowork-shell/build.rs
+      - crates/opencowork-desktop/src/mac.*
+      - crates/mac_build.rs
+      - scripts/check-macos.m
 permissions:
   contents: read
 env:

@@ -28,6 +28,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"
+xcrun clang -fobjc-arc -fblocks -framework AppKit -framework ApplicationServices -framework Vision -framework ScreenCaptureKit -framework QuartzCore scripts/check-macos.m -o "$stage/vision-test"
+"$stage/vision-test"
+rm "$stage/vision-test"
 codesign --force --sign - "$bin/opencowork-shell"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
