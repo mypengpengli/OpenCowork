@@ -18,45 +18,31 @@ env:
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
   CARGO_PROFILE_RELEASE_STRIP: debuginfo
 jobs:
-  compile:
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [aarch64, x86_64]
-    runs-on: macos-15
-    timeout-minutes: 40
+  universal:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup target add ${{ matrix.arch }}-apple-darwin
-      - uses: actions/cache@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             target
-          key: mac-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: mac-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-
-      - run: cargo build --locked --release --target ${{ matrix.arch }}-apple-darwin -p opencowork-desktop -p opencowork-shell
-      - uses: actions/upload-artifact@v4
-        with:
-          name: binaries-${{ matrix.arch }}
-          retention-days: 1
-          path: |
-            target/${{ matrix.arch }}-apple-darwin/release/opencowork-desktop
-            target/${{ matrix.arch }}-apple-darwin/release/opencowork-shell
-  package:
-    needs: compile
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
+          key: universal-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: universal-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Compile both architectures on the same Mac
+        run: |
+          set -eu
+          for arch in aarch64 x86_64; do
+            cargo build --locked --release --target "$arch-apple-darwin" -p opencowork-desktop -p opencowork-shell
+            mkdir -p "dist/binaries-$arch"
+            cp "target/$arch-apple-darwin/release/"opencowork-{desktop,shell} "dist/binaries-$arch/"
+          done
       - run: bash scripts/package-macos.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: OpenCowork-macOS-Universal
           path: dist/*.dmg
