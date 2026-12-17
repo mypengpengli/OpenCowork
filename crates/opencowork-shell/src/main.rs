@@ -938,8 +938,12 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+async fn index() -> impl IntoResponse {
+    #[cfg(target_os = "macos")]
+    let page = INDEX_HTML.replace("</head>", "<style>#composer-dictate,#nav-assistant-button{display:none!important}</style></head>");
+    #[cfg(not(target_os = "macos"))]
+    let page = INDEX_HTML;
+    Html(page)
 }
 
 async fn app_css() -> impl IntoResponse {

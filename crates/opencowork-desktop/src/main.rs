@@ -67,7 +67,16 @@ fn log_directory() -> PathBuf {
 
 fn run() -> anyhow::Result<()> {
     wry::webview_version().context("WebView2 Runtime is missing or unavailable. Install the Evergreen Runtime before launching OpenCowork.")?;
+    #[cfg(not(target_os = "macos"))]
     let cwd = env::current_dir().context("failed to resolve current directory")?;
+    #[cfg(target_os = "macos")]
+    let cwd = {
+        // Finder may launch a bundle with / as its working directory.
+        let workspace = PathBuf::from(env::var_os("HOME").context("Missing HOME")?)
+            .join("Library/Application Support/OpenCowork/workspace");
+        std::fs::create_dir_all(&workspace)?;
+        workspace
+    };
     let port = reserve_local_port()?;
     let shell_url = format!("http://127.0.0.1:{port}/");
     let mut shell_child = spawn_shell_process(&cwd, port)?;
