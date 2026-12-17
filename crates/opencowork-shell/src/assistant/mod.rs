@@ -1,4 +1,6 @@
 mod analysis;
+#[cfg(windows)]
+mod background;
 mod cases;
 mod context;
 mod store;
@@ -8,6 +10,8 @@ mod worker;
 use worker::PendingSuggestion;
 pub(super) mod decision;
 mod execution;
+#[cfg(windows)]
+pub(super) mod guide;
 #[cfg(windows)]
 mod reply;
 #[cfg(windows)]
@@ -364,6 +368,8 @@ impl Assistant {
                 assistant.desktop_pid = None;
                 assistant.data().error = Some(error.to_string());
             }
+            let stop = assistant.clone();
+            std::thread::spawn(move || stop.watch_escape());
             let worker = assistant.clone();
             let cwd = cwd.to_owned();
             if let Err(error) = std::thread::Builder::new()
@@ -550,6 +556,39 @@ impl Assistant {
         }
         self.shared.wake.notify_all();
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn watch_escape(&self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        let mut down = false;
+        let mut first = None::<Instant>;
+        loop {
+            let data = self.data();
+            let data = self
+                .shared
+                .wake
+                .wait_while(data, |data| !data.enabled)
+                .unwrap_or_else(|error| error.into_inner());
+            let session = data.session;
+            drop(data);
+            let pressed = unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) } < 0;
+            if pressed && !down {
+                if first.is_some_and(|at| at.elapsed() <= Duration::from_secs(1)) {
+                    if self.data().session == session {
+                        let _ = self.update(Update {
+                            enabled: Some(false),
+                            interval_ms: None,
+                        });
+                    }
+                    first = None;
+                } else {
+                    first = Some(Instant::now());
+                }
+            }
+            down = pressed;
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
 
     #[cfg(windows)]
@@ -885,7 +924,8 @@ impl Assistant {
                     observations.last().filter(|item| !item.assistant_action),
                 ) {
                     let plan = plan.filter(|proposal| {
-                        data.log.last().is_some_and(|current| current.id == id)
+                        proposal.routine_id.is_none()
+                            && data.log.last().is_some_and(|current| current.id == id)
                             && (proposal.is_reply()
                                 || prediction.missing.is_empty()
                                     && report
@@ -1033,6 +1073,37 @@ fn same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
         });
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) async fn dictate(headers: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    same_origin(&headers)?;
+    if headers
+        .get("sec-fetch-site")
+        .is_none_or(|v| v != "same-origin")
+    {
+        return Err(ApiError::bad_request("Start dictation from the composer"));
+    }
+    static MIC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _mic = MIC
+        .try_lock()
+        .map_err(|_| ApiError::bad_request("Already listening"))?;
+    let mut command = tokio::process::Command::new("powershell.exe");
+    command.creation_flags(0x08000000).kill_on_drop(true).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        include_str!("dictate.ps1"),
+    ]);
+    let result = tokio::time::timeout(Duration::from_secs(20), command.output())
+        .await
+        .map_err(|_| ApiError::bad_request("Dictation timed out"))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let text = String::from_utf8_lossy(&result.stdout);
+    if !result.status.success() || text.trim().is_empty() {
+        return Err(ApiError::bad_request("No speech recognized"));
+    }
+    Ok(Json(serde_json::json!({"text":text.trim()})))
 }
 
 pub(super) async fn overview(

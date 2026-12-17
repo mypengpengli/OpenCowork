@@ -19,11 +19,13 @@ pub(super) struct PendingSuggestion {
     settings_revision: u64,
     learning_revision: u64,
     cases: Vec<Uuid>,
+    routines: Vec<Uuid>,
 }
 
 impl Assistant {
     pub(super) fn run_analysis(&self, cwd: &Path) {
         let mut last_run = None::<Instant>;
+        let mut triage = Triage::default();
         let mut failures = 0u32;
         let mut budget = 8_000;
         let mut last_settings = 0;
@@ -44,6 +46,7 @@ impl Assistant {
             if data.settings_revision != last_settings {
                 last_settings = data.settings_revision;
                 last_run = None;
+                triage = Triage::default();
                 failures = 0;
                 budget = 8_000;
             }
@@ -97,10 +100,21 @@ impl Assistant {
                 }
             }
             let delay = AUTO_INTERVAL.max(Duration::from_secs(5 * (1 << failures.min(5))));
-            if data.active_analysis.is_some() || last_run.is_some_and(|last| last.elapsed() < delay)
-            {
+            if data.active_analysis.is_some() || data.execution_worker.is_some() {
                 continue;
             }
+            if let Some(elapsed) = last_run.map(|t| t.elapsed()).filter(|t| *t < delay) {
+                if failures > 0
+                    || !data.decision.quick_triage
+                    || elapsed < Duration::from_secs(5)
+                    || quiet_since.elapsed() < Duration::from_millis(750)
+                    || auto_remaining(&data.learning, &data.decision) == 0
+                    || !triage.urgent(&data, cwd)
+                {
+                    continue;
+                }
+            }
+            triage.urgent_id = None;
             let mut skips = Vec::new();
             for item in data
                 .log
@@ -239,13 +253,41 @@ impl Assistant {
                     continue;
                 }
             }
-            let transport = super::super::workflows::assistant_batch_json(
-                cwd,
-                &instruction,
-                batch.input.clone(),
-                images,
-                model,
-            );
+            // Only read the target during generation. A partial JSON response can never authorize input.
+            let mut inspection = None;
+            let transport = if settings.stream_plan && batch.live {
+                let mut prefix = String::new();
+                super::super::workflows::stream_assistant_batch(
+                    cwd,
+                    &instruction,
+                    batch.input.clone(),
+                    images,
+                    model,
+                    |delta| {
+                        if inspection.is_some() {
+                            return;
+                        }
+                        prefix.push_str(delta);
+                        if prefix.contains("\"choiceId\"") && batch.latest.hwnd != 0 {
+                            let data = self.data();
+                            if current(&data, &batch.latest, settings_revision, learning_revision) {
+                                let latest = batch.latest.for_upload();
+                                inspection =
+                                    Some(std::thread::spawn(move || execution::inspect(&latest)));
+                            }
+                        }
+                    },
+                )
+            } else {
+                super::super::workflows::assistant_batch_json(
+                    cwd,
+                    &instruction,
+                    batch.input.clone(),
+                    images,
+                    model,
+                )
+            };
+            let inspected = inspection.and_then(|job| job.join().ok());
             let result = transport.and_then(|(value, tokens)| {
                 let response = serde_json::from_value::<context::Response>(value)
                     .map_err(|error| format!("Incomplete observation batch: {error}"))?;
@@ -281,7 +323,10 @@ impl Assistant {
                         .last()
                         .is_some_and(|item| item.id == batch.latest.id)
                 {
-                    if let Some(suggestion) = response.suggestion.take() {
+                    if let Some(mut suggestion) = response.suggestion.take() {
+                        if let Some(state) = inspected.as_ref() {
+                            suggestion.validate_target(state);
+                        }
                         data.pending = Some(PendingSuggestion {
                             latest: batch.latest.for_upload(),
                             batch_id: batch.id,
@@ -292,6 +337,12 @@ impl Assistant {
                             settings_revision,
                             learning_revision: data.learning_revision,
                             cases: changed.clone(),
+                            routines: batch.input["routines"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|r| serde_json::from_value(r["id"].clone()).ok())
+                                .collect(),
                         });
                     }
                 }
@@ -366,7 +417,12 @@ impl Assistant {
             return;
         };
         let mut next = data.learning.clone();
-        let proposal = proposal.filter(|plan| prediction.missing.is_empty() || plan.is_reply());
+        let proposal = proposal
+            .filter(|plan| prediction.missing.is_empty() || plan.is_reply())
+            .filter(|plan| {
+                plan.routine_id
+                    .is_none_or(|id| pending.routines.contains(&id))
+            });
         let mut execution_case = None;
         let (proposal, reply_proposal) = match proposal {
             Some(plan) if plan.is_reply() => (None, Some(plan)),
@@ -381,17 +437,27 @@ impl Assistant {
             let target = identity.next().or_else(|| {
                 (pending.cases.len() == 1 && report.case_id.is_none()).then(|| pending.cases[0])
             });
+            let proposal = proposal.and_then(|plan| {
+                let active = next.cases.iter().find(|case| Some(case.id) == target)?;
+                plan.bind(&next.cases, active, &pending.latest)
+            });
             if let Some(case) = next.cases.iter_mut().find(|case| {
                 Some(case.id) == target
                     && case.status.open()
                     && case.observations.contains(&pending.latest.id)
             }) {
                 prediction.case_id = Some(case.id);
-                if prediction.choice != "observe" && case.request.missing.is_empty() {
+                if prediction.choice != "observe"
+                    && case.request.missing.is_empty()
+                    && !case.held_by_user
+                    && report.status == cases::Status::Working
+                {
                     case.plan = proposal.and_then(|plan| {
                         execution::Plan::from_proposal(case.version, &pending.latest, plan)
                     });
                     if case.plan.is_some() {
+                        // New evidence can resolve a model's wait, never a user's explicit hold.
+                        case.status = cases::Status::Working;
                         execution_case = Some(case.id);
                     }
                 }
@@ -462,4 +528,150 @@ fn current(
         && item.session.is_some()
         && now_ms().saturating_sub(item.time_ms) <= 30_000
         && data.log.last().is_some_and(|latest| latest.id == item.id)
+}
+
+// Only shorten the interval. No routing result can drop a fragment or authorize an action.
+#[derive(Default)]
+struct Triage {
+    checked: Option<Uuid>,
+    last_call: Option<Instant>,
+    urgent_id: Option<Uuid>,
+    pending: Option<std::sync::mpsc::Receiver<(Uuid, bool)>>,
+}
+
+impl Triage {
+    fn urgent(&mut self, data: &Data, cwd: &Path) -> bool {
+        let Some(item) = data.log.last().filter(|item| {
+            item.seq > data.learning.progress.cursor.seq
+                && !item.assistant_action
+                && item.session == data.session
+                && data.learning.permits_observation(item, &data.decision)
+                && now_ms().saturating_sub(item.time_ms) < 15_000
+        }) else {
+            return false;
+        };
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok((id, true)) => self.urgent_id = Some(id),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                _ => {}
+            }
+            self.pending = None;
+        }
+        if self.checked == Some(item.id) {
+            return self.urgent_id == Some(item.id);
+        }
+        let scoped = item.for_upload();
+        let previous = data
+            .log
+            .iter()
+            .rev()
+            .nth(1)
+            .filter(|p| {
+                p.hwnd == item.hwnd
+                    && p.pid == item.pid
+                    && p.session == item.session
+                    && data.learning.permits_observation(p, &data.decision)
+            })
+            .map(Observation::for_upload);
+        let known = previous
+            .iter()
+            .flat_map(|p| p.text.lines().map(str::trim))
+            .collect::<std::collections::HashSet<_>>();
+        let delta = scoped
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !known.contains(s))
+            .take(50)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if delta.is_empty() {
+            self.checked = Some(item.id);
+            return false;
+        }
+        let request = [
+            "授权",
+            "开通",
+            "权限",
+            "工号",
+            "角色",
+            "撤回",
+            "审批",
+            "申请",
+            "失败",
+            "成功",
+            "请帮",
+            "access request",
+        ]
+        .iter()
+        .any(|key| delta.contains(key));
+        let mut options = std::collections::BTreeMap::from([
+            (
+                "wait".to_owned(),
+                "Routine screen change, wait for normal processing".to_owned(),
+            ),
+            (
+                "new_request".to_owned(),
+                "A new actionable work request".to_owned(),
+            ),
+        ]);
+        for case in data
+            .learning
+            .cases
+            .iter()
+            .rev()
+            .filter(|case| case.upload_allowed(&data.decision))
+            .filter(|case| {
+                [&case.request.project, &case.request.subject]
+                    .iter()
+                    .any(|term| term.trim().chars().count() >= 2 && delta.contains(term.as_str()))
+            })
+        {
+            if case.status.open() {
+                options.insert(
+                    "update".into(),
+                    "New evidence or correction for ongoing work".into(),
+                );
+            } else if !case.draft_stale
+                && case.draft.as_ref().is_some_and(|d| d.installed.is_some())
+            {
+                options.insert(
+                    "skill".into(),
+                    "New request resembling a learned workflow".into(),
+                );
+            }
+        }
+        let matched = request || options.len() > 2;
+        if !data.decision.use_for_analysis {
+            self.checked = Some(item.id);
+            return matched;
+        }
+        if !matched && !item.app.eq_ignore_ascii_case("wxworklocal.exe") {
+            self.checked = Some(item.id);
+            return false;
+        }
+        if self
+            .last_call
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
+            return false;
+        }
+        self.last_call = Some(Instant::now());
+        self.checked = Some(item.id);
+        let id = item.id;
+        let settings = data.decision.clone();
+        let cwd = cwd.to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
+        std::thread::spawn(move || {
+            let result =
+                super::decision::choose(&settings, &cwd, &cases::limit(&delta, 1200), options);
+            let urgent = result.map_or(matched, |answer| {
+                answer.choice != "wait" && answer.confidence >= 0.75
+            });
+            let _ = tx.send((id, urgent));
+        });
+        false
+    }
 }

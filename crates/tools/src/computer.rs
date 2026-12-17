@@ -40,6 +40,7 @@ pub(super) fn spec() -> super::ToolSpec {
             "amount":{"type":"integer","minimum":-2400,"maximum":2400,"description":"Legacy vertical wheel delta; positive=up"},
             "secondaryAction":{"type":"string","enum":["Invoke","Toggle","Expand","Collapse","Select","ScrollIntoView","Scroll Up","Scroll Down","Scroll Left","Scroll Right"]},
             "includeScreenshot":{"type":"boolean","default":true},"includeText":{"type":"boolean","default":true},
+            "readOnlySnapshot":{"type":"boolean"},
             "requireForeground":{"type":"boolean","description":"Keep focus with the user; reject input when the target is no longer foreground."},
             "expectedInputStamp":{"type":"integer","minimum":0,"maximum":u32::MAX},
             "fallbackToTyping":{"type":"boolean","description":"For set_value, allow replacing text in an identified Edit control after checking its focus."},
@@ -175,7 +176,12 @@ pub(super) fn execute(
     }
     let state_root = opencowork_runtime::default_config_home().join("computer-state");
     std::fs::create_dir_all(&state_root).map_err(|e| ToolError::new(e.to_string()))?;
-    payload["statePath"] = json!(state_root.join("current.json"));
+    // A speculative read must not consume a running action's state token.
+    if input["action"] == "get_window_state" && input["readOnlySnapshot"] == true {
+        payload["statePath"] = Value::Null;
+    } else {
+        payload["statePath"] = json!(state_root.join("current.json"));
+    }
     let start = std::time::Instant::now();
     let cold = helper.is_none();
     if helper.is_none() {

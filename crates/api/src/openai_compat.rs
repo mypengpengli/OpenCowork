@@ -345,8 +345,19 @@ impl ProviderClient for OpenAiCompatClient {
         request: ProviderRequest,
         on_event: &mut dyn FnMut(&ProviderEvent),
     ) -> Result<Vec<ProviderEvent>, String> {
+        self.stream_json_with(request, false, on_event)
+    }
+}
+
+impl OpenAiCompatClient {
+    pub fn stream_json_with(
+        &mut self,
+        request: ProviderRequest,
+        deepseek_json: bool,
+        on_event: &mut dyn FnMut(&ProviderEvent),
+    ) -> Result<Vec<ProviderEvent>, String> {
         if !self.profile.streaming {
-            let events = self.execute(request)?.events;
+            let events = self.complete(request, deepseek_json)?.events;
             for event in &events {
                 on_event(event);
             }
@@ -360,7 +371,7 @@ impl ProviderClient for OpenAiCompatClient {
                 .unwrap_or(64),
             self.profile.timeout_ms,
         )?;
-        let response = self.send(&request, true, false)?;
+        let response = self.send(&request, true, deepseek_json)?;
         read_stream_events(response, &self.profile, on_event)
     }
 }

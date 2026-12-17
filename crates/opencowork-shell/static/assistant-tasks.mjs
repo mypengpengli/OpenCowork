@@ -133,6 +133,10 @@ export function initTasks({ page, request, refresh }) {
       node('p', [plan.site, plan.title].filter(Boolean).join(' · ')),
       node('p', tr('起始依据 ', 'Starting evidence ') + plan.before),
     )
+    if (plan.routineId) {
+      const source = data.cases.find(entry => entry.id === plan.routineId)
+      section.append(node('p', tr('复用 Skill · ', 'From Skill · ') + (source?.draft?.title || plan.routineId)))
+    }
     if (plan.reply) {
       section.append(
         node('p', tr('三局通收件人 ', 'Sanjutong recipient ') + plan.reply.recipient),
@@ -144,12 +148,23 @@ export function initTasks({ page, request, refresh }) {
         setValue: tr('填写', 'Fill'), invoke: tr('触发', 'Activate'),
         select: tr('选择', 'Select'), click: tr('点击', 'Click'),
       }
-      for (const step of plan.steps) {
-        steps.append(node('li', [verbs[step.action], step.control, step.value].filter(value => value != null).join(' · ')))
+      for (const [index, step] of plan.steps.entries()) {
+        const line = node('li', [verbs[step.action], step.control, step.value].filter(value => value != null).join(' · '))
+        if (data.enabled && data.available && !data.executionInFlight) {
+          line.append(action('定位控件', 'Highlight', async () => {
+            feedback.textContent = tr('请在 15 秒内切回目标窗口，绿色边框会标出控件。', 'Return to the target within 15 seconds to see the highlight.')
+            await post(base(item.id) + '/guide', { planId: plan.id, step: index })
+            feedback.textContent = ''
+          }))
+        }
+        steps.append(line)
       }
+      if (data.decision.backgroundControls) section.append(node('p', tr('目标在后台时仅使用控件操作，不支持时停止。', 'Inactive targets require supported background controls.'), 'field-hint'))
       section.append(steps, node('p', tr('完成时核对 ', 'Verify on completion ') + plan.verify))
     }
-    if (!data.enabled || data.executionInFlight || item.run?.changed > 0 || item.plan.observationId !== data.observations[0]?.id) {
+    if (data.decision.guideOnly) {
+      section.append(node('p', tr('仅引导模式，请按步骤自行操作。', 'Guide mode. Follow the steps manually.'), 'field-hint'))
+    } else if (!data.enabled || data.executionInFlight || item.run?.changed > 0 || item.plan.observationId !== data.observations[0]?.id) {
       section.append(node('p', tr('请先回到目标页面刷新观察，或核实上次执行的结果。', 'Refresh the target observation or verify the previous result.'), 'field-hint'))
     } else {
       const approvals = node('div', '', 'assistant-row')
@@ -189,6 +204,19 @@ export function initTasks({ page, request, refresh }) {
       lines.forEach(line => items.append(node('li', line)))
       section.append(items)
     }
+    if (item.routine && !item.draftStale) {
+      const detail = node('details')
+      detail.append(node('summary', tr('可复用的控件步骤 · ', 'Reusable controls · ') + (item.routine.site || item.routine.app)))
+      detail.open = !draft.installed
+      if (!item.run) detail.append(node('p', tr('根据屏幕示范推断，请核对步骤后再启用。', 'Inferred from a demonstration. Check these actions before enabling.')))
+      const controls = node('ol')
+      for (const step of item.routine.steps) {
+        const verb = { setValue: tr('填写', 'Fill'), select: tr('选择', 'Select'), invoke: tr('触发', 'Invoke'), click: tr('点击', 'Click') }[step.action]
+        controls.append(node('li', verb + ' · ' + step.control + (step.action === 'setValue' ? tr('（使用本次内容）', ' (current input)') : '')))
+      }
+      detail.append(controls)
+      section.append(detail)
+    }
     if (draft.installed) {
       section.append(
         node('p', tr('已采纳 · ', 'Installed · ') + draft.installed),
@@ -206,7 +234,7 @@ export function initTasks({ page, request, refresh }) {
     const active = document.activeElement
     if (list.contains(active) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) return
     const open = cases.filter(entry => ['working', 'waiting'].includes(entry.status))
-    const current = JSON.stringify([document.documentElement.lang, cases, data.drafting, data.enabled, data.executionInFlight, data.observations[0]?.id])
+    const current = JSON.stringify([document.documentElement.lang, cases, data.drafting, data.decision.guideOnly, data.decision.backgroundControls, data.enabled, data.executionInFlight, data.observations[0]?.id])
     if (current !== signature) {
       signature = current
       const opened = new Set([...list.children].filter(row => row.open).map(row => row.dataset.id))

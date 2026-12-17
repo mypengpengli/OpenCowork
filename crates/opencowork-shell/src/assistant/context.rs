@@ -374,6 +374,7 @@ impl Batch {
         retrieved.reverse();
         let mut lessons = Vec::new();
         let mut skills = Vec::new();
+
         for lesson in super::relevant_lessons(&learning.lessons, &latest.for_upload()) {
             let cost = estimate(&lesson);
             if cost <= remaining && !lesson.local_only && settings.permits_text(&lesson.source_app)
@@ -401,11 +402,47 @@ impl Batch {
                 }
             }
         }
+        // The same UI can be reused for a different request without bringing along the old case facts.
+        let mut routines = Vec::new();
+        if live {
+            let current = latest.for_upload();
+            for case in learning.cases.iter().rev().filter(|case| {
+                case.status == cases::Status::Done
+                    && !case.draft_stale
+                    && case.upload_allowed(settings)
+            }) {
+                let Some(draft) = case.draft.as_ref().filter(|d| d.installed.is_some()) else {
+                    continue;
+                };
+                let Some(routine) = case.routine.as_ref().filter(|r| r.app == current.app) else {
+                    continue;
+                };
+                if !candidates.contains_key(&case.id)
+                    && !routine
+                        .steps
+                        .first()
+                        .is_some_and(|step| current.text.contains(&step.control))
+                {
+                    continue;
+                }
+                let entry = json!({"id":case.id, "trigger":draft.trigger,
+                    "exceptions":draft.exceptions,"checks":draft.checks,"routine":routine});
+                let cost = estimate(&entry);
+                if cost <= remaining {
+                    case.add_upload_sources(&mut sources);
+                    remaining -= cost;
+                    routines.push(entry);
+                }
+                if routines.len() == 4 {
+                    break;
+                }
+            }
+        }
         let input = json!({
             "new_observations": fragments, "earlier": earlier, "retrieved_evidence": retrieved,
             "case_handoff": handoff, "live_candidate": live, "user_confirmed_outcomes": lessons,
             "follow_up": !learning.progress.evidence_requests.is_empty(), "additional_case_evidence": follow_up,
-            "reusable_skills": skills, "coverage_gaps": learning.progress.gaps.iter().rev().take(5).collect::<Vec<_>>(),
+            "reusable_skills": skills, "routines": routines, "coverage_gaps": learning.progress.gaps.iter().rev().take(5).collect::<Vec<_>>(),
         });
         Some(Self {
             id: Uuid::new_v4(),
@@ -564,7 +601,7 @@ impl Batch {
             case.version += 1;
             case.plan = None;
             case.draft_stale |= case.draft.is_some();
-            if case.can_complete() {
+            if !case.held_by_user && case.can_complete() {
                 case.status = cases::Status::Done;
                 case.completed_ms = Some(self.latest.time_ms);
             }
@@ -632,7 +669,7 @@ fn recall_fragment(item: &Observation, needle: &str) -> Option<Fragment> {
     })
 }
 
-fn contains_identifier(text: &str, token: &str) -> bool {
+pub(super) fn contains_identifier(text: &str, token: &str) -> bool {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
         .any(|part| part.eq_ignore_ascii_case(token))
 }
@@ -896,7 +933,7 @@ impl cases::Case {
         Ok(())
     }
 
-    fn unique(&self, field: Field) -> Option<&str> {
+    pub(super) fn unique(&self, field: Field) -> Option<&str> {
         if let Some(confirmed) = self
             .evidence
             .iter()

@@ -271,6 +271,19 @@ pub(super) fn assistant_batch_json(
     model_json_request(cwd, instruction, value, images, Some(timeout), provider_id, Some(4096))
 }
 
+#[cfg(windows)]
+pub(super) fn stream_assistant_batch(
+    cwd: &Path, instruction: &str, value: Value, images: Vec<String>, provider: &str,
+    mut on_text: impl FnMut(&str),
+) -> Result<(Value, u64), String> {
+    let timeout = if images.is_empty() { 60_000 } else { 75_000 };
+    let result = request_model(cwd, instruction, value, images, Some(timeout), provider,
+        Some(4096), Some(&mut |event| {
+            if let opencowork_api::ProviderEvent::TextDelta(text) = event { on_text(text); }
+        }))?;
+    parse_json_result(result, true)
+}
+
 pub(super) fn json_body(text: &str) -> &str {
     text.trim()
         .trim_start_matches("```json")
@@ -293,6 +306,7 @@ pub(super) fn model_output(
         None,
         "",
         Some(max_output_tokens),
+        None,
     )?;
     model_text(result)
 }
@@ -306,7 +320,6 @@ fn model_json_request(
     provider_id: &str,
     output_limit: Option<usize>,
 ) -> Result<(Value, u64), String> {
-    use opencowork_api::ProviderEvent;
     let result = request_model(
         cwd,
         instruction,
@@ -315,8 +328,14 @@ fn model_json_request(
         timeout,
         provider_id,
         output_limit,
+        None,
     )?;
-    if output_limit.is_some() && result.events.iter().any(|event| matches!(event, ProviderEvent::Finish { reason } if reason == "length" || reason == "max_tokens")) {
+    parse_json_result(result, output_limit.is_some())
+}
+
+fn parse_json_result(result: opencowork_api::ProviderResponse, bounded: bool) -> Result<(Value, u64), String> {
+    use opencowork_api::ProviderEvent;
+    if bounded && result.events.iter().any(|event| matches!(event, ProviderEvent::Finish { reason } if reason == "length" || reason == "max_tokens")) {
         return Err("Model output exceeded the batch capacity".into());
     }
     let (text, tokens) = model_text(result)?;
@@ -333,6 +352,7 @@ fn request_model(
     timeout: Option<u64>,
     provider_id: &str,
     output_limit: Option<usize>,
+    stream: Option<&mut dyn FnMut(&opencowork_api::ProviderEvent)>,
 ) -> Result<opencowork_api::ProviderResponse, String> {
     use opencowork_api::*;
     let (model, mut profile, key) = if provider_id.is_empty() {
@@ -396,7 +416,10 @@ fn request_model(
         }],
         tools: vec![],
     };
-    if deepseek_json {
+    if let Some(on_event) = stream {
+        let events = provider.stream_json_with(request, deepseek_json, on_event)?;
+        Ok(ProviderResponse { events })
+    } else if deepseek_json {
         provider.execute_deepseek_json(request)
     } else {
         provider.execute(request)

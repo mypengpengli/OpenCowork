@@ -559,7 +559,13 @@ const MESSAGES = {
     'assistant.empty': '暂无记录',
     'assistant.decision': '预测与决策模型',
     'assistant.auto': '开启后台预测，使用聊天模型理解屏幕文字',
-    'assistant.useNative': '使用独立决策模型选择当次候选',
+    'composer.dictate': '语音输入',
+    'assistant.guideOnly': '仅引导，暂停助手办理和代发',
+    'assistant.quickTriage': '重要变化提前分析，普通变化按原周期整理',
+    'assistant.streamPlan': '流式规划时提前检查目标窗口',
+    'assistant.backgroundControls': '后台操作支持的控件，三局通代发仍在前台',
+    'assistant.escape': '连按两次 Esc 暂停观察和执行。后台操作时切回目标窗口可接管。',
+    'assistant.useNative': '使用独立决策模型（提前分析开启时判断紧急程度，否则选择候选）',
     'assistant.decisionProvider': '决策模型 Provider',
     'assistant.decisionHint': '从 Provider 管理中选择已保存的模型。关闭独立决策模型时，由主模型完成判断；接口、模型和密钥统一在新建或编辑 Provider 中配置。',
     'provider.apiFormat': '接口格式',
@@ -1281,7 +1287,13 @@ const MESSAGES = {
     'assistant.empty': 'No observations yet',
     'assistant.decision': 'Predictions and decision model',
     'assistant.auto': 'Use the chat model to predict next steps in the background',
-    'assistant.useNative': 'Use a separate decision model to select the next action',
+    'composer.dictate': 'Dictate',
+    'assistant.guideOnly': 'Guide only. Pause automatic and approved actions and replies.',
+    'assistant.quickTriage': 'Analyze important changes early and keep routine updates on schedule',
+    'assistant.streamPlan': 'Inspect the target while the plan streams',
+    'assistant.backgroundControls': 'Use background controls when available. Send Sanjutong replies in the foreground.',
+    'assistant.escape': 'Press Esc twice to pause observation and actions. Return to the target to take over.',
+    'assistant.useNative': 'Use a separate decision model for early triage when enabled, otherwise for action selection',
     'assistant.decisionProvider': 'Decision model Provider',
     'assistant.decisionHint': 'Choose a saved Provider. When disabled, the main model makes the decision. Configure endpoints, models, and credentials in the Provider editor.',
     'provider.apiFormat': 'API format',
@@ -2780,6 +2792,7 @@ function applyStaticLocale() {
     const key = node.dataset.i18nTitle
     if (!key) return
     node.setAttribute('title', t(key))
+    if (node.id === 'composer-dictate') node.setAttribute('aria-label', t(key))
   })
   if (els.composerStatus.dataset.tone !== 'error' && !state.sending) {
     els.composerStatus.textContent = t('composer.ready')
@@ -7412,6 +7425,47 @@ window.addEventListener('pagehide', () => {
 })
 document.getElementById('steer-now').onclick = () => sendFollowup('steer')
 document.getElementById('queue-next').onclick = () => sendFollowup('queue')
+const dictateButton = document.querySelector('#composer-dictate')
+let dictation
+dictateButton.addEventListener('click', async () => {
+  if (dictation) {
+    dictation.abort()
+    return
+  }
+  const input = els.composerInput
+  if (input.readOnly || input.disabled) return
+  const controller = new AbortController()
+  dictation = controller
+  const draft = input.value
+  const session = state.currentSessionId
+  const start = input.selectionStart
+  const end = input.selectionEnd
+  const english = state.locale === 'en'
+  dictateButton.setAttribute('aria-pressed', 'true')
+  dictateButton.textContent = '■'
+  setComposerStatus(english ? 'Listening locally. Click again to cancel.' : '正在本机听写，再点一次取消。')
+  try {
+    const result = await request('/api/assistant/dictate', { method: 'POST', signal: controller.signal })
+    if (session !== state.currentSessionId || input.value !== draft || input.readOnly || controller.signal.aborted) return
+    input.setRangeText(result.text, start, end, 'end')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.focus()
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      setComposerStatus(english ? 'Check Windows speech recognition and microphone access, or use Win + H.' : '未识别到语音，请检查 Windows 语音识别和麦克风，或按 Win + H 听写。', true)
+      return
+    }
+  } finally {
+    dictation = null
+    dictateButton.setAttribute('aria-pressed', 'false')
+    dictateButton.textContent = '🎙'
+  }
+  setComposerStatus(t('composer.ready'))
+})
+window.addEventListener('pagehide', () => dictation?.abort())
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) dictation?.abort()
+})
 els.composerInput.addEventListener('input', () => {
   persistComposerDraft()
   syncComposerHeight()

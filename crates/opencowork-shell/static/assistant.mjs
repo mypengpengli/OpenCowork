@@ -423,7 +423,7 @@ export function initAssistant({ request, t }) {
     }
     body.appRules = appRules
     body.dailyLimit = Number(body.dailyLimit)
-    for (const name of ['useForAnalysis', 'analyzeAutomatically', 'useImages', 'showNotifications', 'autoRunReady', 'autoRunReplies']) {
+    for (const name of ['useForAnalysis', 'analyzeAutomatically', 'useImages', 'showNotifications', 'autoRunReady', 'autoRunReplies', 'quickTriage', 'backgroundControls', 'guideOnly', 'streamPlan']) {
       body[name] = form.elements.namedItem(name).checked
     }
     const buttons = [...form.querySelectorAll('button')]

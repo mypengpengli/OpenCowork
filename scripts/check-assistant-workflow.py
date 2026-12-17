@@ -19,7 +19,7 @@ import uuid
 sys.dont_write_bytecode = True
 check = __import__("check-assistant")
 
-def focus_fixture():
+def focus_fixture(prefix="AS Approval Fixture"):
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
@@ -31,7 +31,7 @@ def focus_fixture():
     def visit(hwnd, _):
         caption = ctypes.create_unicode_buffer(512)
         user32.GetWindowTextW(hwnd, caption, len(caption))
-        if caption.value.startswith("AS Approval Fixture"):
+        if caption.value.startswith(prefix):
             windows.append(hwnd)
         return True
     user32.EnumWindows(visit, 0)
@@ -142,6 +142,17 @@ class FixtureModel(check.Models):
                           "choices": {"wait": "Wait for member ID"}, "choice": "wait",
                           "case": {"caseId": case and case["id"], "key": key, "title": title,
                                    "matchEvidence": latest["text"], "facts": latest["text"], "status": "waiting"}}
+        if request.get("stream"):
+            self.server.streamed = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            text = json.dumps(output)
+            for index in range(0, len(text), 32):
+                part = {"choices": [{"index": 0, "delta": {"content": text[index:index+32]}}]}
+                self.wfile.write(("data: " + json.dumps(part) + "\n\n").encode())
+            self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+            return
         body = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant",
             "content": json.dumps(output)}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 80, "completion_tokens": 90}}).encode()
@@ -200,6 +211,9 @@ $window.ShowDialog() | Out-Null
 
 def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel)
+    background = "--background" in sys.argv
+    streaming = "--stream" in sys.argv
+    server.streamed = False
     server.browser = use_browser
     server.withhold_receipt = withhold_receipt
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -213,7 +227,7 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
         project.mkdir()
         (project / "settings.json").write_text(json.dumps({"model": "fixture",
             "provider": {"baseUrl": check.local_url(server.server_port) + "/v1",
-                         "name": "AS fixture", "apiKeyEnv": "AS_FIXTURE_KEY", "streaming": False}}), encoding="utf-8")
+                         "name": "AS fixture", "apiKeyEnv": "AS_FIXTURE_KEY", "streaming": streaming}}), encoding="utf-8")
         log = []
         for title, body, elapsed in [
             ("Inbox A", "Please approve project A", 3800),
@@ -238,10 +252,15 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
                    OPENCOWORK_DESKTOP_PID=str(os.getpid()), AS_FIXTURE_KEY="fixture-only",
                    NO_PROXY="127.0.0.1,localhost")
         fixture_script = root / "form.ps1"
-        fixture_script.write_text(FORM, encoding="utf-8-sig")
+        form = FORM
+        if auto_execute:
+            # Hide unrelated background animations during the live-screen stability check.
+            form = form.replace("$window.Width = 750", "$window.WindowStyle = 'None'\n$window.WindowState = 'Maximized'")
+        fixture_script.write_text(form, encoding="utf-8-sig")
         opener = build_opener(ProxyHandler({}))
         host = subprocess.Popen([shell], cwd=root, env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        cover = None
         fixture = None
         browser = None
         playwright = None
@@ -275,9 +294,6 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
             assert b["observations"] == [log[1]["id"]]
             assert [a["status"], b["status"]] == ["waiting", "waiting"]
             print("PASS: interleaved conversations and later account detail joined the correct case", flush=True)
-            if auto_execute:
-                api("assistant/decision", {"analyzeAutomatically": True, "autoRunReady": True,
-                                             "showNotifications": True})
             if use_browser:
                 from playwright.sync_api import sync_playwright
                 playwright = sync_playwright().start()
@@ -309,7 +325,15 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
                 return next(item for item in api("assistant")["cases"] if item["id"] == a["id"])
             route = "assistant/cases/" + a["id"]
             if auto_execute:
-                check.wait_for(lambda: current().get("run"))
+                # Let the initial resize and focus events settle before the first batch.
+                time.sleep(2)
+                api("assistant/decision", {"analyzeAutomatically": True, "autoRunReady": True,
+                                             "showNotifications": True, "streamPlan": streaming})
+                try:
+                    check.wait_for(lambda: current().get("run"))
+                except AssertionError:
+                    snapshot = api("assistant")
+                    raise AssertionError((server.streamed, snapshot["analysisError"], snapshot["progress"]["recentAttempts"], [(p["choice"],p["missing"]) for p in snapshot["predictions"] if p["live"]]))
                 plan_id = current()["run"]["planId"]
             else:
                 update = api("assistant/observations/" + observation["id"] + "/analyze", method="POST")
@@ -330,16 +354,44 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
                 latest = check.wait_for(visible_form)
                 api("assistant/observations/" + latest["id"] + "/analyze", method="POST")
                 plan_id = current()["plan"]["id"]
+                if background:
+                    api("assistant/decision", {"guideOnly": True})
+                    api(route + "/approve", {"planId": plan_id, "mode": "once"}, code=400)
+                    api(route + "/guide", {"planId": plan_id, "step": 0}, code=204)
+                    assert not (root / "submissions.txt").exists()
+                    api("assistant/decision", {"backgroundControls": True})
+                    # Simulate the desktop host taking focus to approve. It is excluded from capture.
+                    user32 = ctypes.windll.user32
+                    import tkinter
+                    cover = tkinter.Tk()
+                    cover.title("AS host fixture")
+                    cover.geometry("240x130+20+20")
+                    cover.attributes("-topmost", True)
+                    cover.update()
+                    check.wait_for(lambda: focus_fixture("AS host fixture"))
+                    foreground = user32.GetForegroundWindow()
+                    check.wait_for(lambda: api("assistant")["phase"] == "waiting")
+                    latest = check.wait_for(visible_form)
+                    api("assistant/observations/" + latest["id"] + "/analyze", method="POST")
+                    plan_id = current()["plan"]["id"]
                 api(route + "/approve", {"planId": plan_id, "mode": "always"}, code=202)
             def execution_result():
                 item = current()
-                if item["run"]["status"] == "waitingTarget":
+                if cover:
+                    cover.update()
+                if not background and item["run"]["status"] == "waitingTarget":
                     focus_fixture()
                 return item if item["run"]["status"] in ("done", "stopped", "unverified") else None
             try:
                 result = check.wait_for(execution_result, 50)
             except AssertionError as error:
                 raise AssertionError(f"Fixture execution did not settle: {current()['run']}") from error
+            if background:
+                assert user32.GetForegroundWindow() == foreground, ("Background control lost focus", result["run"])
+                cover.destroy()
+                cover = None
+            if streaming:
+                assert server.streamed
             if withhold_receipt:
                 assert result["run"]["status"] == "unverified", result["run"]
                 assert (root / "submissions.txt").read_text().splitlines() == ["A948"]
@@ -355,6 +407,8 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
                 print("PASS: rejected a negative receipt and recovered a delayed receipt without another submission", flush=True)
             assert result["status"] == "done", (result["run"]["changed"], result["run"]["detail"])
             assert (root / "submissions.txt").read_text().splitlines() == ["A948"]
+            assert [s["control"] for s in result["routine"]["steps"]] == ["Member ID", "Approve fixture"]
+            assert "A948" not in json.dumps(result["routine"])
             api(route + "/approve", {"planId": plan_id, "mode": "once"}, code=400)
             assert (root / "submissions.txt").read_text().splitlines() == ["A948"]
             api("assistant/observation", {"enabled": False})
@@ -382,6 +436,8 @@ def run(shell, use_browser, force_uia, auto_execute, withhold_receipt):
                   + ", verified one submission, generated, installed and restored Skill, "
                   + ("ran without case approval and notified result" if auto_execute else "revoked standing access"), flush=True)
         finally:
+            if cover:
+                cover.destroy()
             if browser:
                 browser.close()
             if playwright:

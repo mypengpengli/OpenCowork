@@ -552,7 +552,12 @@ async fn main() -> anyhow::Result<()> {
     subagents::start(state.clone());
     let manager = workspace_manager::WorkspaceManager::new(state)
         .map_err(|error| anyhow::anyhow!(error.message))?;
-    let app = Router::new()
+    let app = Router::new();
+    #[cfg(windows)]
+    let app = app
+        .route("/api/assistant/dictate", post(assistant::dictate))
+        .route("/api/assistant/cases/:id/guide", post(assistant::guide::guide));
+    let app = app
         .route("/", get(index))
         .route("/app.css", get(app_css))
         .route("/app.js", get(app_js))

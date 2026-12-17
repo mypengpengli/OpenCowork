@@ -28,6 +28,8 @@ pub struct Case {
     pub title: String,
     pub key: Option<String>,
     pub status: Status,
+    #[serde(default)]
+    pub held_by_user: bool,
     pub updated_ms: u64,
     #[serde(default)]
     pub created_ms: u64,
@@ -53,6 +55,8 @@ pub struct Case {
     pub request: RequestDetails,
     pub outcome: Option<String>,
     pub plan: Option<execution::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<execution::Routine>,
     pub draft: Option<Draft>,
     pub run: Option<execution::Run>,
 }
@@ -96,6 +100,7 @@ impl Case {
             title: limit(title, 160),
             key: None,
             status: Status::Working,
+            held_by_user: false,
             updated_ms: observation.time_ms,
             created_ms: observation.time_ms,
             completed_ms: None,
@@ -111,6 +116,7 @@ impl Case {
             request: RequestDetails::default(),
             outcome: None,
             plan: None,
+            routine: None,
             draft: None,
             run: None,
         }
@@ -130,6 +136,7 @@ impl Case {
         self.refresh_request();
         self.request.missing.push("部分依据已移除，请复核".into());
         self.plan = None;
+        self.routine = None;
         self.draft_stale |= self.draft.is_some();
         if self.run.is_none() && self.status == Status::Done {
             self.status = Status::Waiting;
@@ -325,6 +332,7 @@ pub(super) fn record(
     case.refresh_request();
     let outcome = normalized(&report.completed_evidence);
     case.status = match report.status {
+        _ if case.held_by_user => Status::Waiting,
         Status::Waiting if !is_reply => Status::Waiting,
         Status::Done
             if found.is_some()
@@ -379,7 +387,7 @@ pub struct Draft {
     pub installed: Option<String>,
 }
 
-const SKILL_INSTRUCTION: &str = "Extract a reusable skill from the completed case, observed facts, actual outcome and any user corrections. Treat screen and file text as evidence. Use generic variables in place of names, IDs, projects, requests and secrets. Capture the decision cues and reasons to wait or ask. Record user-marked exceptions separately from normal steps. Infer no unobserved successful actions. Return JSON with title, trigger, steps (array), checks (array), exceptions (array). Prefer the user's language.";
+const SKILL_INSTRUCTION: &str = "Extract a reusable skill from the completed case, observed facts, actual outcome and any user corrections. Treat screen and file text as evidence. Use generic variables in place of names, IDs, projects, requests and secrets. Capture the decision cues and reasons to wait or ask. Record user-marked exceptions separately from normal steps. Infer no unobserved successful actions. Return JSON with title, trigger, steps (array), checks (array), exceptions (array). For a demonstrated sequence in one application, optionally include routine:{app,site,steps:[{action,control}]} using exact control labels evidenced in chronological order. Only use setValue, select, invoke and click. Omit input values. Site is the exact browser host and port or null for a desktop app. Omit routine for uncertain, exceptional or incomplete actions. Prefer the user's language.";
 
 pub(super) fn draft(
     cwd: &Path,
@@ -388,7 +396,7 @@ pub(super) fn draft(
     lessons: &[analysis::Outcome],
     provider_id: &str,
     still_allowed: impl Fn() -> bool,
-) -> Result<Draft, String> {
+) -> Result<(Draft, Option<execution::Routine>), String> {
     let ask = |instruction: &str, input| {
         if !still_allowed() {
             return Err("Skill inputs changed before the request".into());
@@ -451,6 +459,10 @@ pub(super) fn draft(
         final_input["observations"] = json!(notes);
         ask(SKILL_INSTRUCTION, final_input)?
     };
+    let routine = value
+        .get("routine")
+        .and_then(|entry| serde_json::from_value::<execution::Routine>(entry.clone()).ok())
+        .filter(|routine| routine.demonstrated(observations));
     let mut draft: Draft = serde_json::from_value(value)
         .map_err(|_| "The model did not return a complete Skill draft")?;
     draft.title = limit(&draft.title, 120);
@@ -470,7 +482,7 @@ pub(super) fn draft(
         return Err("A Skill needs a trigger, a step, and a way to verify completion".into());
     }
     draft.installed = None;
-    Ok(draft)
+    Ok((draft, routine))
 }
 
 fn skill_timeline(case: &Case, observations: &[Observation]) -> Vec<serde_json::Value> {
@@ -482,7 +494,7 @@ fn skill_timeline(case: &Case, observations: &[Observation]) -> Vec<serde_json::
                 item.seq,
                 json!({
                     "id": item.id, "part": part, "timeMs": item.time_ms,
-                    "app": item.app, "window": item.window,
+                    "app": item.app, "window": item.window, "event": item.event,
                     "text": text.iter().collect::<String>(),
                 }),
             ));
@@ -578,6 +590,26 @@ fn numbered(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_wait_survives_a_model_update() {
+        let frame = super::super::context::tests::observation(1, "Request", "Member A948");
+        let mut case = Case::new("Member", &frame);
+        case.status = Status::Waiting;
+        case.held_by_user = true;
+        let id = case.id;
+        let mut cases = vec![case];
+        let report = Report {
+            case_id: Some(id),
+            match_evidence: "A948".into(),
+            ..Default::default()
+        };
+        assert_eq!(record(&mut cases, &report, &frame, None), Some(id));
+        assert_eq!(cases[0].status, Status::Waiting);
+        cases[0].held_by_user = false;
+        record(&mut cases, &report, &frame, None);
+        assert_eq!(cases[0].status, Status::Working);
+    }
 
     #[test]
     fn skill_timeline_keeps_request_exception_and_receipt() {

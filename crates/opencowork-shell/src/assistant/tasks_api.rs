@@ -177,6 +177,7 @@ pub async fn edit(
     }
     if let Some(status) = edit.status {
         current.status = status;
+        current.held_by_user = status == cases::Status::Waiting;
         current.completed_ms = (status == cases::Status::Done).then(now_ms);
     }
     if let Some(outcome) = edit.outcome {
@@ -203,6 +204,7 @@ pub async fn edit(
     }
     current.version += 1;
     current.draft_stale |= current.draft.is_some();
+    current.routine = None;
     current.updated_ms = now_ms();
     current.plan = None;
     history
@@ -391,6 +393,10 @@ pub async fn verify(
     run.detail = receipt.clone();
     case.status = cases::Status::Done;
     case.outcome = Some(receipt);
+    case.routine = case
+        .plan
+        .as_ref()
+        .and_then(|plan| execution::Routine::record(plan, run.changed));
     case.plan = None;
     case.version += 1;
     case.updated_ms = now_ms();
@@ -542,7 +548,9 @@ pub async fn notice(
                 format!("{}:{:x}", case.id, hash.finish())
             },
             title: case.title.clone(),
-            text: if case.plan.is_some() {
+            text: if data.decision.guide_only && case.plan.is_some() {
+                "已有操作建议，点击查看步骤和控件位置。".into()
+            } else if case.plan.is_some() {
                 "已准备执行方案，点此查看并授权。".into()
             } else {
                 prediction.choices.get(&prediction.choice)?.clone()
@@ -656,7 +664,10 @@ impl Assistant {
                     return;
                 };
                 match result {
-                    Ok(draft) => {
+                    Ok((draft, routine)) => {
+                        if current.run.is_none() {
+                            current.routine = routine;
+                        }
                         current.draft = Some(draft);
                         current.draft_stale = false;
                         if let Err(error) = worker.commit(&mut data, next) {
@@ -699,6 +710,9 @@ impl Assistant {
     ) -> Result<Run, String> {
         let (plan, run, grant_id, revision) = {
             let mut data = self.data();
+            if data.decision.guide_only {
+                return Err("Guide mode is active".into());
+            }
             if self.desktop_pid.is_none() || !data.enabled {
                 return Err("Start desktop observation before approving the plan".into());
             }
@@ -756,6 +770,11 @@ impl Assistant {
                 return Err(
                     "The desktop has changed. Observe the target again before proceeding".into(),
                 );
+            }
+            if let Some(source) = plan.routine_id {
+                if !routine_enabled(&data, source) {
+                    return Err("Skill is no longer available".into());
+                }
             }
             let run = Run {
                 id: Uuid::new_v4(),
@@ -840,6 +859,8 @@ impl Assistant {
     ) {
         let still_authorized = |data: &super::Data| -> Result<(), String> {
             if !data.enabled
+                || plan.routine_id.is_some_and(|id| !routine_enabled(data, id))
+                || data.decision.guide_only
                 || data.revision != revision
                 || !data.learning.grants.iter().any(|grant| {
                     grant.id == grant_id
@@ -868,7 +889,16 @@ impl Assistant {
             }
             Ok(())
         };
-        let check = || still_authorized(&self.data());
+        let background = self.data().decision.background_controls
+            && plan.reply.is_none()
+            && execution::target_in_background(&plan);
+        let check = || {
+            let data = self.data();
+            if background && !data.decision.background_controls {
+                return Err("Background control was disabled".to_owned());
+            }
+            still_authorized(&data)
+        };
         let progress = |changed| {
             let mut data = self.data();
             still_authorized(&data)?;
@@ -895,7 +925,7 @@ impl Assistant {
                 .map_err(|error| error.to_string())?;
             Ok(())
         };
-        let result = execution::run(&plan, check, progress);
+        let result = execution::run(&plan, background, check, progress);
         self.finish_run(&cwd, case_id, run_id, grant_id, result);
     }
 
@@ -927,6 +957,10 @@ impl Assistant {
                     run.detail = detail.clone();
                     case.outcome = Some(detail);
                     case.status = cases::Status::Done;
+                    case.routine = case
+                        .plan
+                        .as_ref()
+                        .and_then(|plan| execution::Routine::record(plan, run.changed));
                     case.plan = None;
                     case.version += 1;
                     case.updated_ms = now_ms();
@@ -954,6 +988,17 @@ impl Assistant {
             self.schedule_draft(cwd, case_id);
         }
     }
+}
+
+fn routine_enabled(data: &super::Data, id: Uuid) -> bool {
+    data.learning.cases.iter().any(|case| {
+        case.id == id
+            && !case.draft_stale
+            && case.status == cases::Status::Done
+            && case.routine.is_some()
+            && case.draft.as_ref().is_some_and(|d| d.installed.is_some())
+            && case.upload_allowed(&data.decision)
+    })
 }
 
 fn valid(grant: &Grant) -> bool {

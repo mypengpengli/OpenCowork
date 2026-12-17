@@ -314,6 +314,7 @@
                 <div class="composer-toolbar-spacer"></div>
                 <select id="composer-model" class="composer-select composer-model" aria-label="选择模型"></select>
                 <select id="composer-reasoning" class="composer-select composer-reasoning" aria-label="推理强度" disabled></select>
+                <button id="composer-dictate" data-i18n-title="composer.dictate" class="composer-icon-button" type="button" title="语音输入" aria-label="语音输入" aria-pressed="false">🎙</button>
                 <div class="composer-submit-slot">
                   <button id="stop-button" class="composer-icon-button is-hidden" type="button" aria-label="停止" title="停止">■</button>
                   <button id="send-button" class="composer-icon-button" type="submit" aria-label="发送" title="发送">↑</button>
@@ -403,6 +404,11 @@
                 <label class="assistant-check"><input type="checkbox" name="analyzeAutomatically" /> <span data-i18n="assistant.auto">开启后台预测，使用聊天模型理解屏幕文字</span></label>
                 <label class="assistant-check"><input type="checkbox" name="useImages" /> <span data-i18n="assistant.useImages">允许按需将当前窗口裁剪图发给支持图片的模型</span></label>
                 <label class="assistant-check"><input type="checkbox" name="showNotifications" /> <span data-i18n="assistant.notifications">主窗口收起时，通知我可办理的事项和执行结果</span></label>
+                <label class="assistant-check"><input type="checkbox" name="quickTriage" /> <span data-i18n="assistant.quickTriage">重要变化提前分析，普通变化按原周期整理</span></label>
+                <label class="assistant-check"><input type="checkbox" name="streamPlan" /> <span data-i18n="assistant.streamPlan">流式规划时提前检查目标窗口</span></label>
+                <label class="assistant-check"><input type="checkbox" name="guideOnly" /> <span data-i18n="assistant.guideOnly">仅引导，暂停助手办理和代发</span></label>
+                <label class="assistant-check"><input type="checkbox" name="backgroundControls" /> <span data-i18n="assistant.backgroundControls">后台操作支持的控件，三局通代发仍在前台</span></label>
+                <p class="field-hint" data-i18n="assistant.escape">连按两次 Esc 暂停观察和执行。后台操作时切回目标窗口可接管。</p>
                 <label class="assistant-check"><input type="checkbox" name="autoRunReady" /> <span data-i18n="assistant.autoRun">允许自动执行已就绪的方案，无需逐笔授权</span></label>
                 <label class="assistant-check"><input type="checkbox" name="autoRunReplies" /> <span data-i18n="assistant.autoReplies">允许自动代发已就绪的三局通文字回复，无需逐笔授权</span></label>
                 <p id="assistant-analysis-status" class="field-hint" role="status"></p>
@@ -417,7 +423,7 @@
                 <label><span data-i18n="assistant.skillProvider">Skill 整理 Provider</span><select name="skillProvider"></select></label>
                 <label><span data-i18n="assistant.appRules">按应用设置上传范围</span><textarea name="appRules" rows="3" placeholder="wxworklocal.exe=localOnly"></textarea></label>
                 <p class="field-hint" data-i18n="assistant.appRulesHint">每行填写 程序.exe=allow、textOnly、localOnly 或 ignore。依次表示允许、只传文字、只在本地记录和前台时跳过采集。</p>
-                <label class="assistant-check"><input type="checkbox" name="useForAnalysis" /> <span data-i18n="assistant.useNative">使用独立决策模型选择当次候选</span></label>
+                <label class="assistant-check"><input type="checkbox" name="useForAnalysis" /> <span data-i18n="assistant.useNative">使用独立决策模型（提前分析开启时判断紧急程度，否则选择候选）</span></label>
                 <label><span data-i18n="assistant.decisionProvider">决策模型 Provider</span><select name="decisionProvider"></select></label>
                 <p class="field-hint" data-i18n="assistant.decisionHint">从 Provider 管理中选择已保存的模型。关闭独立决策模型时，由主模型完成判断；接口、模型和密钥统一在新建或编辑 Provider 中配置。</p>
                 <div class="assistant-row">
